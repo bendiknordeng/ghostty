@@ -1637,7 +1637,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         guard let windowController = window.windowController else { return }
         guard let tabGroup = windowController.window?.tabGroup else { return }
-        let tabbedWindows = tabGroup.windows
+        let sidebarWindows = tabSidebar.navigationWindows
+        let tabbedWindows = sidebarWindows.isEmpty ? tabGroup.windows : sidebarWindows
 
         // This will be the index we want to actual go to
         let finalIndex: Int

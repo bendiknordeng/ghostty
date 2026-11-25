@@ -246,8 +246,12 @@ class TabSidebarModel: ObservableObject {
     /// Tabs grouped by Linear project and then by Linear issue. Issues without a project
     /// share a "No project" section, and tabs without an issue come last on their own.
     var sections: [TabSidebarSection] {
+        Self.sections(of: filteredTabs)
+    }
+
+    private static func sections(of tabs: [TabInfo]) -> [TabSidebarSection] {
         var sections: [TabSidebarSection] = []
-        for tab in filteredTabs {
+        for tab in tabs {
             let kind = TabSidebarSection.Kind(tab)
             let index = sections.firstIndex { $0.id == kind.id } ?? {
                 sections.append(TabSidebarSection(kind: kind, groups: []))
@@ -362,6 +366,19 @@ class TabSidebarModel: ObservableObject {
     var orderedTabs: [TabInfo] {
         guard isGrouped else { return filteredTabs }
         return sections.flatMap { section in section.groups.flatMap(\.tabs) }
+    }
+
+    /// The group's windows in the order the sidebar lists them, ignoring the search
+    /// query, so ⌘1-9 and ⌘⇧[ / ] count tabs the way they appear. Uses the native order
+    /// while the sidebar is hidden.
+    var navigationWindows: [NSWindow] {
+        let windows = groupWindows
+        guard Self.isVisible, isGrouped else { return windows }
+
+        let listed = Self.sections(of: tabs)
+            .flatMap { section in section.groups.flatMap(\.tabs) }
+            .compactMap { tab in windows.first { ObjectIdentifier($0) == tab.id } }
+        return listed + windows.filter { window in !listed.contains(window) }
     }
 
     /// Selects the tab above (negative offset) or below the selected one, wrapping
