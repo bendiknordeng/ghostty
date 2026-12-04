@@ -820,7 +820,7 @@ class AppDelegate: NSObject,
             .compactMap { $0.windowController as? BaseTerminalController }
             .reduce(0) { $0 + ($1.bell ? 1 : 0) }
         let bellBadge = ghostty.config.bellFeatures.contains(.attention) ? bellCount : 0
-        let agentCount = MainActor.assumeIsolated { TabSidebarStore.shared.agentAttentionCount }
+        let agentCount = MainActor.assumeIsolated { TabBoardStore.shared.agentAttentionCount }
         let count = bellBadge + agentCount
         let label = count > 0 ? (count > 99 ? "99+" : String(count)) : nil
         NSApp.dockTile.badgeLabel = label

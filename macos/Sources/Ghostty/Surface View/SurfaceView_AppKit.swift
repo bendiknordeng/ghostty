@@ -8,6 +8,8 @@ import GhosttyKit
 extension Ghostty {
     /// The NSView implementation for a terminal surface.
     class SurfaceView: OSSurfaceView, Codable, Identifiable {
+        let initialWorkingDirectory: String?
+
         // The current title of the surface as defined by the pty. This can be
         // changed with escape codes.
         @Published private(set) var title: String = "" {
@@ -230,6 +232,7 @@ extension Ghostty {
         override var acceptsFirstResponder: Bool { return true }
 
         init(_ app: ghostty_app_t, baseConfig: SurfaceConfiguration? = nil, uuid: UUID? = nil) {
+            self.initialWorkingDirectory = baseConfig?.workingDirectory
             self.markedText = NSMutableAttributedString()
 
             // Our initial config always is our application wide config.

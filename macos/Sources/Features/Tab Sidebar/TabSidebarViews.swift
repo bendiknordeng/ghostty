@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// Claude's brand orange, used for the Claude avatar and working indicator.
-private let claudeColor = Color(red: 0.85, green: 0.47, blue: 0.34)
-
 /// Horizontal space each tree level is indented by.
 private let treeIndent: CGFloat = 16
 
@@ -68,6 +65,7 @@ private struct TabSidebarHeader: View {
                             .font(.system(size: 11))
                     }
                     .buttonStyle(.plain)
+                    .backport.pointerStyle(.link)
                     .foregroundStyle(.secondary)
                 }
             }
@@ -110,6 +108,7 @@ private struct TabSidebarIconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .backport.pointerStyle(.link)
         .foregroundStyle(.secondary)
         .help(help)
         .onHover { isHovering = $0 }
@@ -235,7 +234,7 @@ private struct TabSidebarIssueNode: View {
     var body: some View {
         TreeNode(model: model, id: group.id) {
             Circle()
-                .strokeBorder(Color(linearHex: group.issue?.stateColor) ?? .secondary, lineWidth: 1.5)
+                .strokeBorder(Color(linearHex: group.issue?.status.color) ?? .secondary, lineWidth: 1.5)
                 .frame(width: 10, height: 10)
 
             Text(group.issueKey ?? "")
@@ -260,7 +259,7 @@ private struct TabSidebarIssueNode: View {
                 TabCard(model: model, tab: tab, showsIssue: false)
             }
         }
-        .help(group.issue.map { "\($0.identifier) · \($0.stateName)\n\($0.title)" } ?? (group.issueKey ?? ""))
+        .help(group.issue.map { "\($0.identifier) · \($0.status.name)\n\($0.title)" } ?? (group.issueKey ?? ""))
     }
 }
 
@@ -305,8 +304,11 @@ private struct TabCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             TabUnreadDot(isUnread: tab.needsAttention)
+                .frame(height: 26)
 
             TabAvatar(agent: tab.agent)
+                .scaleEffect(26.0 / 18.0)
+                .frame(width: 26, height: 26)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -330,7 +332,14 @@ private struct TabCard: View {
                 }
 
                 metadataRow
-                statusRow
+                agentStatus
+
+                if let pull = tab.pullRequest {
+                    TabPullRequestLabel(pull: pull)
+                }
+                if let deployment = tab.deployment {
+                    TabWebDeploymentLabel(deployment: deployment)
+                }
             }
         }
         .padding(.vertical, 10)
@@ -363,6 +372,12 @@ private struct TabCard: View {
             if tab.issue?.url != nil {
                 Button("Open \(tab.issueKey ?? "Issue") in Linear") { model.openIssue(tab) }
             }
+            if let pull = tab.pullRequest {
+                Button("Open PR \(pull.reference)") { NSWorkspace.shared.open(pull.url) }
+            }
+            if let url = tab.deployment?.url {
+                Button("Open Web Release in Depot") { NSWorkspace.shared.open(url) }
+            }
             if let pwd = tab.pwd {
                 Button("Copy Path") {
                     NSPasteboard.general.clearContents()
@@ -389,9 +404,10 @@ private struct TabCard: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .backport.pointerStyle(.link)
             .foregroundStyle(.secondary)
             .help("Close Tab")
-        } else if let shortcut = tab.shortcut {
+        } else if let shortcut = model.shortcut(for: tab.id) {
             Text(shortcut)
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
@@ -433,8 +449,8 @@ private struct TabCard: View {
                         .padding(.vertical, 1)
                         .background(
                             RoundedRectangle(cornerRadius: 3)
-                                .fill((Color(linearHex: tab.issue?.stateColor) ?? .secondary).opacity(0.2)))
-                        .help(tab.issue.map { "\($0.title)\n\($0.stateName)" } ?? issueKey)
+                                .fill((Color(linearHex: tab.issue?.status.color) ?? .secondary).opacity(0.2)))
+                        .help(tab.issue.map { "\($0.title)\n\($0.status.name)" } ?? issueKey)
                 }
 
                 Spacer(minLength: 4)
@@ -445,22 +461,6 @@ private struct TabCard: View {
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private var statusRow: some View {
-        if tab.agent != nil || tab.resources != nil {
-            HStack(spacing: 5) {
-                agentStatus
-
-                Spacer(minLength: 4)
-
-                if let resources = tab.resources {
-                    TabResourceLabel(usage: resources)
-                }
-            }
-            .font(.system(size: 11))
         }
     }
 
@@ -498,146 +498,6 @@ private struct TabCardFramesKey: PreferenceKey {
 
     static func reduce(value: inout [ObjectIdentifier: CGRect], nextValue: () -> [ObjectIdentifier: CGRect]) {
         value.merge(nextValue()) { $1 }
-    }
-}
-
-/// Net lines added and removed compared with the default branch, like a PR header.
-private struct TabDiffLabel: View {
-    let diff: GitDiffSummary
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Text("+\(diff.added)")
-                .foregroundStyle(Color.green)
-            Text("−\(diff.removed)")
-                .foregroundStyle(Color.red)
-        }
-        .font(.system(size: 10, weight: .medium, design: .monospaced))
-        .help("\(diff.added) lines added, \(diff.removed) removed compared with the default branch")
-    }
-}
-
-/// Slack-style unread marker in a fixed gutter so titles stay aligned whether or not a
-/// tab is unread.
-private struct TabUnreadDot: View {
-    let isUnread: Bool
-
-    var body: some View {
-        Circle()
-            .fill(Color.accentColor)
-            .frame(width: 7, height: 7)
-            .opacity(isUnread ? 1 : 0)
-            .frame(width: 8, height: 26)
-            .animation(.easeOut(duration: 0.2), value: isUnread)
-            .accessibilityLabel(isUnread ? "Unread" : "")
-    }
-}
-
-/// Memory and CPU used by the processes in a tab, with CPU as a share of the whole Mac.
-/// Turns orange and then red when a tab gets heavy, with the heaviest processes in the tooltip.
-private struct TabResourceLabel: View {
-    let usage: TabResourceUsage
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(Self.format(usage.memory))
-                .foregroundStyle(memoryColor)
-            Text(Self.format(cpu: usage.cpu))
-                .foregroundStyle(cpuColor)
-        }
-        .font(.system(size: 10, design: .monospaced))
-        .help(tooltip)
-    }
-
-    private var memoryColor: Color {
-        let gigabyte: UInt64 = 1024 * 1024 * 1024
-        if usage.memory >= 4 * gigabyte { return .red }
-        if usage.memory >= 2 * gigabyte { return .orange }
-        return .secondary
-    }
-
-    private var cpuColor: Color {
-        if usage.cpu >= 50 { return .red }
-        if usage.cpu >= 25 { return .orange }
-        return .secondary
-    }
-
-    private var tooltip: String {
-        let header = "Memory \(Self.format(usage.memory)) · CPU \(Self.format(cpu: usage.cpu)) of this Mac"
-        let lines = usage.top.map { "\($0.name)  \(Self.format($0.memory))  \(Self.format(cpu: $0.cpu))" }
-        return ([header] + lines).joined(separator: "\n")
-    }
-
-    static func format(cpu: Double) -> String {
-        cpu < 10 ? String(format: "%.1f%%", cpu) : "\(Int(cpu))%"
-    }
-
-    static func format(_ bytes: UInt64) -> String {
-        let megabytes = Double(bytes) / 1024 / 1024
-        if megabytes < 1024 {
-            return "\(Int(megabytes.rounded())) MB"
-        }
-        return String(format: "%.1f GB", megabytes / 1024)
-    }
-}
-
-/// The round icon at the start of a card.
-private struct TabAvatar: View {
-    let agent: TabAgent?
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(fill)
-
-            icon
-        }
-        .frame(width: 26, height: 26)
-    }
-
-    @ViewBuilder
-    private var icon: some View {
-        switch agent {
-        case .claude:
-            logo("ClaudeLogo", size: 15)
-        case .codex:
-            logo("CodexLogo", size: 16)
-        case nil:
-            Image(systemName: "terminal")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func logo(_ name: String, size: CGFloat) -> some View {
-        Image(name)
-            .resizable()
-            .renderingMode(.template)
-            .scaledToFit()
-            .frame(width: size, height: size)
-            .foregroundStyle(.white)
-    }
-
-    private var fill: Color {
-        switch agent {
-        case .claude: claudeColor
-        case .codex: Color.black
-        case nil: Color.primary.opacity(0.08)
-        }
-    }
-}
-
-/// A small dot that slowly breathes while the agent works.
-private struct TabWorkingDot: View {
-    @State private var isDim = false
-
-    var body: some View {
-        Circle()
-            .fill(claudeColor)
-            .frame(width: 6, height: 6)
-            .opacity(isDim ? 0.35 : 1)
-            .animation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true), value: isDim)
-            .onAppear { isDim = true }
     }
 }
 

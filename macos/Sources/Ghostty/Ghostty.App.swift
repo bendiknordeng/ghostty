@@ -1599,7 +1599,7 @@ extension Ghostty {
                 guard let title = String(cString: n.title, encoding: .utf8) else { return }
                 guard let body = String(cString: n.body, encoding: .utf8) else { return }
                 showDesktopNotification(surfaceView, title: title, body: body)
-                MainActor.assumeIsolated { TabSidebarStore.shared.surfaceDidPostNotification(surfaceView) }
+                MainActor.assumeIsolated { TabBoardStore.shared.surfaceDidPostNotification(surfaceView) }
 
             default:
                 assertionFailure()
@@ -1952,7 +1952,11 @@ extension Ghostty {
                 guard let surface = target.target.surface else { return }
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
                 guard let pwd = String(cString: v.pwd, encoding: .utf8) else { return }
+                let isInitialReport = surfaceView.pwd == nil
                 surfaceView.pwd = pwd
+                if isInitialReport {
+                    DispatchQueue.main.async { TabBoardStore.shared.setNeedsUpdate() }
+                }
 
             default:
                 assertionFailure()

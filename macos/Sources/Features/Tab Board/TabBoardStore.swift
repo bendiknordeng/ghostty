@@ -16,20 +16,23 @@ enum TabAgent: Equatable {
     }
 }
 
-/// Everything the sidebar shows about a single tab.
+/// Everything the board shows about a single tab.
 struct TabInfo: Equatable, Identifiable {
     let id: ObjectIdentifier
     var title: String
     var pwd: String?
     var repoName: String?
     var branch: String?
-    var shortcut: String?
     var agent: TabAgent?
     var isWorking: Bool
     var needsAttention: Bool
     var issueKey: String?
     var issue: LinearIssue?
-    var resources: TabResourceUsage?
+    var isAwaitingBoardColumn = false
+    var isMovingIssue: Bool
+    var pullRequest: PullRequestStatus?
+    var deployment: WebDeployment?
+    var localURLs: [URL] = []
 
     /// The linked git worktree the tab works in, by folder name.
     var worktree: String?
@@ -54,10 +57,19 @@ struct TabInfo: Equatable, Identifiable {
         return rest.isEmpty ? nil : String(rest)
     }
 
+    var linearURL: URL? {
+        guard let issueKey else { return nil }
+        var url = URLComponents()
+        url.scheme = "linear"
+        url.host = "linear.app"
+        url.path = "/issue/\(issueKey)"
+        return url.url
+    }
+
     func matches(_ query: String) -> Bool {
         let query = query.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return true }
-        return [title, pwd, branch, worktree, repoName, issueKey, issue?.title, issue?.project?.name, agent?.name]
+        return [title, pwd, branch, worktree, repoName, issueKey, issue?.title, issue?.project?.name, issue?.status.name, agent?.name]
             .compactMap { $0 }
             .contains { $0.localizedCaseInsensitiveContains(query) }
     }
@@ -70,12 +82,13 @@ struct TabInfo: Equatable, Identifiable {
 /// to observe every source of change. The store also turns an agent finishing its turn
 /// in a background tab into a notification and an "needs attention" badge.
 @MainActor
-final class TabSidebarStore: ObservableObject {
-    static let shared = TabSidebarStore()
+final class TabBoardStore: ObservableObject {
+    static let shared = TabBoardStore()
 
     @Published private(set) var tabs: [ObjectIdentifier: TabInfo] = [:]
 
     private struct AgentState {
+        var firstSeenAt = Date()
         var workStartedAt: Date?
         var lastWorkingAt: Date?
         var wasWorking = false
@@ -86,16 +99,11 @@ final class TabSidebarStore: ObservableObject {
     private var agentStates: [ObjectIdentifier: AgentState] = [:]
     private var timer: Timer?
 
-    private let processStats = ProcessStats()
-    private var resources: [ObjectIdentifier: TabResourceUsage] = [:]
-
-    /// The linked worktree each tab's processes run in, sampled with the resources.
     private var activeWorktrees: [ObjectIdentifier: String] = [:]
-    private var lastResourceSample: Date?
+    private var processIDs: [ObjectIdentifier: Set<pid_t>] = [:]
+    private var lastProcessSample: Date?
 
-    /// Process trees are walked less often than the rest because CPU usage needs a
-    /// meaningful interval between samples anyway.
-    private let resourceInterval: TimeInterval = 2
+    private let processInterval: TimeInterval = 2
 
     /// Claude Code briefly clears its progress report between tool calls, so a tab keeps
     /// counting as working for this long after the last progress report.
@@ -114,7 +122,10 @@ final class TabSidebarStore: ObservableObject {
         LinearClient.shared.onUpdate = { [weak self] in
             MainActor.assumeIsolated { self?.update() }
         }
+        PullRequestClient.shared.onUpdate = { [weak self] in self?.update() }
+        WebDeploymentClient.shared.onUpdate = { [weak self] in self?.update() }
         GitDiffStats.shared.onUpdate = { [weak self] in self?.update() }
+        LocalServers.shared.onUpdate = { [weak self] in self?.update() }
 
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
@@ -130,31 +141,34 @@ final class TabSidebarStore: ObservableObject {
 
     private func update() {
         let now = Date()
-        let sampleResources = lastResourceSample.map { now.timeIntervalSince($0) >= resourceInterval } ?? true
-        if sampleResources {
-            lastResourceSample = now
-        }
+        let sampleProcesses = lastProcessSample.map { now.timeIntervalSince($0) >= processInterval } ?? true
+        let showsLocalURLs = TabBoardModel.layout == .board && TabBoardModel.isVisible
+        if sampleProcesses { lastProcessSample = now }
 
         var next: [ObjectIdentifier: TabInfo] = [:]
+        var localScopes: [LocalServers.Scope] = []
         for window in NSApp.windows {
             guard let controller = window.windowController as? TerminalController else { continue }
             let id = ObjectIdentifier(window)
-            if sampleResources {
-                resources[id] = sampleUsage(id: id, controller: controller, now: now)
+            if sampleProcesses {
+                let pids = Self.processes(in: controller)
+                processIDs[id] = Set(pids)
+                activeWorktrees[id] = Self.activeWorktree(pids: pids)
             }
 
-            var tabInfo = info(for: window, controller: controller, now: now)
-            tabInfo.resources = resources[id]
+            var (tabInfo, localScope) = info(for: window, controller: controller, now: now)
+            if showsLocalURLs {
+                tabInfo.localURLs = LocalServers.shared.urls(in: localScope)
+                localScopes.append(localScope)
+            }
             next[id] = tabInfo
         }
 
-        if sampleResources {
-            processStats.finishRound()
-        }
+        LocalServers.shared.refresh(scopes: localScopes, now: now)
 
         agentStates = agentStates.filter { next[$0.key] != nil }
-        resources = resources.filter { next[$0.key] != nil }
         activeWorktrees = activeWorktrees.filter { next[$0.key] != nil }
+        processIDs = processIDs.filter { next[$0.key] != nil }
         if next != tabs {
             tabs = next
         }
@@ -177,7 +191,7 @@ final class TabSidebarStore: ObservableObject {
         didRequestNotificationAuthorization = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, error in
             if let error {
-                Ghostty.logger.warning("tab sidebar notification authorization failed: \(error, privacy: .public)")
+                Ghostty.logger.warning("tab board notification authorization failed: \(error, privacy: .public)")
             }
         }
     }
@@ -221,7 +235,7 @@ final class TabSidebarStore: ObservableObject {
         }
     }
 
-    private func info(for window: NSWindow, controller: TerminalController, now: Date) -> TabInfo {
+    private func info(for window: NSWindow, controller: TerminalController, now: Date) -> (TabInfo, LocalServers.Scope) {
         let id = ObjectIdentifier(window)
         let surfaces = Array(controller.surfaceTree)
         let focused = controller.focusedSurface ?? surfaces.first
@@ -230,7 +244,8 @@ final class TabSidebarStore: ObservableObject {
         // Agents often work in a linked worktree while the shell stays in the main
         // checkout, so prefer the worktree their processes run in, then one named after
         // the tab's issue.
-        let shellPwd = focused?.pwd
+        let reportedPwd = focused?.pwd
+        let shellPwd = reportedPwd ?? focused?.initialWorkingDirectory
         let shellGit = shellPwd.flatMap(GitInfo.lookup)
         let workRoot: String?
         if shellGit?.isLinkedWorktree == true {
@@ -248,7 +263,7 @@ final class TabSidebarStore: ObservableObject {
             return report.state != .remove
         }
 
-        var state = agentStates[id] ?? AgentState()
+        var state = agentStates[id] ?? AgentState(firstSeenAt: now)
         if agent != nil && (reportsProgress || Self.isSpinner(rawTitle.first)) {
             if state.workStartedAt == nil {
                 state.workStartedAt = now
@@ -259,6 +274,12 @@ final class TabSidebarStore: ObservableObject {
         let isWorking = state.lastWorkingAt.map { now.timeIntervalSince($0) < workingGrace } ?? false
         let isSeen = NSApp.isActive && window.isKeyWindow
         let issueKey = LinearClient.identifier(in: [git?.branch, rawTitle, pwd])
+        let issue = issueKey.flatMap { LinearClient.shared.issue($0) }
+        let startupAge = now.timeIntervalSince(state.firstSeenAt)
+        let wasPlaced = tabs[id].map { !$0.isAwaitingBoardColumn } ?? false
+        let awaitingDirectory = issueKey == nil && reportedPwd == nil && startupAge < 1
+        let awaitingLinear = issue == nil && issueKey.map { LinearClient.shared.isFetching($0) } == true && startupAge < 2
+        let pullRequest = PullRequestClient.shared.status(links: issue?.pullRequests ?? [], git: git)
         let title = Self.displayTitle(rawTitle, pwd: pwd)
 
         var info = TabInfo(
@@ -267,12 +288,15 @@ final class TabSidebarStore: ObservableObject {
             pwd: pwd,
             repoName: git?.repoName,
             branch: git?.branch,
-            shortcut: (window as? TerminalWindow)?.keyEquivalent,
             agent: agent,
             isWorking: isWorking,
             needsAttention: false,
             issueKey: issueKey,
-            issue: issueKey.flatMap { LinearClient.shared.issue($0) },
+            issue: issue,
+            isAwaitingBoardColumn: !wasPlaced && (awaitingDirectory || awaitingLinear),
+            isMovingIssue: issue.map { LinearClient.shared.isMoving($0.identifier) } ?? false,
+            pullRequest: pullRequest,
+            deployment: pullRequest.flatMap { WebDeploymentClient.shared.deployment(for: $0) },
             worktree: git?.isLinkedWorktree == true ? git?.worktreeName : nil,
             diff: git.flatMap { GitDiffStats.shared.summary(for: $0.root) })
 
@@ -297,29 +321,22 @@ final class TabSidebarStore: ObservableObject {
 
         // A ringing bell also counts as unread so ⌥⇧↑/↓ can jump to it.
         info.needsAttention = state.needsAttention || (controller.bell && !isSeen)
-        return info
+        let worktree = git?.isLinkedWorktree == true ? git?.root : nil
+        return (info, LocalServers.Scope(processes: processIDs[id] ?? [], worktree: worktree))
     }
 
-    /// Usage of everything Ghostty started for the tab's surfaces (the shell and its children).
-    /// Also records which linked worktree those processes work in.
-    private func sampleUsage(id: ObjectIdentifier, controller: TerminalController, now: Date) -> TabResourceUsage? {
-        let roots = Set(controller.surfaceTree.compactMap { surface -> pid_t? in
+    private static func processes(in controller: TerminalController) -> [pid_t] {
+        let roots = controller.surfaceTree.compactMap { surface -> pid_t? in
             guard let foreground = surface.surfaceModel?.foregroundPID else { return nil }
             return ProcessStats.rootPID(fromForeground: pid_t(foreground))
-        })
-        guard !roots.isEmpty else {
-            activeWorktrees[id] = nil
-            return nil
         }
-
-        activeWorktrees[id] = Self.activeWorktree(roots: Array(roots))
-        return processStats.usage(roots: Array(roots), now: now).rounded()
+        return ProcessStats.descendants(of: roots)
     }
 
     /// The linked worktree most of the tab's processes run in, if any.
-    private static func activeWorktree(roots: [pid_t]) -> String? {
+    private static func activeWorktree(pids: [pid_t]) -> String? {
         var counts: [String: Int] = [:]
-        for pid in ProcessStats.descendants(of: roots) {
+        for pid in pids {
             guard let cwd = ProcessStats.cwd(pid),
                   let git = GitInfo.lookup(cwd),
                   git.isLinkedWorktree else { continue }
@@ -422,6 +439,8 @@ final class TabSidebarStore: ObservableObject {
             return URL(fileURLWithPath: pwd).lastPathComponent
         }
 
-        return trimmed.isEmpty ? "👻" : trimmed
+        if !trimmed.isEmpty && trimmed != "👻" { return trimmed }
+        if let pwd { return URL(fileURLWithPath: pwd).lastPathComponent }
+        return "Terminal"
     }
 }
