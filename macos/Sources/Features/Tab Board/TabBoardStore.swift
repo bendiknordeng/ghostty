@@ -400,7 +400,13 @@ final class TabBoardStore: ObservableObject {
     private static func agent(forPID pid: pid_t) -> TabAgent? {
         // Claude Code installs versioned binaries such as ~/.local/share/claude/versions/2.1.0,
         // so the process name alone is just a version number.
-        guard let path = ProcessStats.path(pid)?.lowercased() else { return nil }
+        guard let path = ProcessStats.path(pid)?.lowercased() else {
+            switch ProcessStats.commandName(pid)?.lowercased() {
+            case "claude": return .claude
+            case "codex": return .codex
+            default: return nil
+            }
+        }
         if path.contains("/claude/versions/") || path.hasSuffix("/claude") {
             return .claude
         }

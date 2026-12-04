@@ -61,6 +61,12 @@ enum ProcessStats {
         return String(cString: buffer)
     }
 
+    static func commandName(_ pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
+        guard proc_name(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(cString: buffer)
+    }
+
     /// Uses sysctl rather than `proc_pidinfo` because the latter is denied for processes
     /// owned by another user, such as the setuid `login` that Ghostty starts shells with.
     private static func parentPID(_ pid: pid_t) -> pid_t? {
