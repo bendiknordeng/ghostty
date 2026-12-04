@@ -6,12 +6,13 @@ enum TabBoardPalette {
     static let canvas = adaptive(light: 0xEFF2F5, dark: 0x15191F)
     static let lane = adaptive(light: 0xE5EAF0, dark: 0x1B2028)
     static let otherTabsLane = adaptive(light: 0xE9EAEC, dark: 0x22262B)
-    static let card = adaptive(light: 0xFFFFFF, dark: 0x252C36)
-    static let hovered = adaptive(light: 0xF7FBFD, dark: 0x2B3541)
-    static let selected = adaptive(light: 0xE8EAEC, dark: 0x30343A)
-    static let pressed = adaptive(light: 0xEEEFF0, dark: 0x393C40)
-    static let unread = adaptive(light: 0xEAF3FF, dark: 0x23364B)
-    static let unreadBorder = adaptive(light: 0x477CB5, dark: 0x88AFE0)
+    static let card = adaptive(light: 0xF5F7FA, dark: 0x20252C)
+    static let hovered = adaptive(light: 0xFFFFFF, dark: 0x292F37)
+    static let selected = adaptive(light: 0xE0E4EA, dark: 0x3A3F46)
+    static let selectedBorder = adaptive(light: 0x5C646E, dark: 0x999EA5)
+    static let pressed = adaptive(light: 0xD2D8E0, dark: 0x494D54)
+    static let unread = adaptive(light: 0xDEEDFC, dark: 0x213B53)
+    static let unreadIndicator = adaptive(light: 0x2F6296, dark: 0xA3CDFA)
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -732,9 +733,7 @@ private struct TabBoardCard: View {
     }
 
     private var borderColor: Color {
-        if isSelected { return Color.primary.opacity(0.38) }
-        if tab.needsAttention { return TabBoardPalette.unreadBorder }
-        return Color.primary.opacity(0.09)
+        isSelected ? TabBoardPalette.selectedBorder : Color.primary.opacity(0.07)
     }
 
     var body: some View {
@@ -766,8 +765,8 @@ private struct TabBoardCard: View {
         .background(backgroundColor, in: shape)
         .onTapGesture { model.select(tab.id) }
         .overlay {
-            if !isHeld {
-                shape.strokeBorder(borderColor, lineWidth: tab.needsAttention ? 1.5 : 1)
+            if !isHeld && (isSelected || !tab.needsAttention) {
+                shape.strokeBorder(borderColor, lineWidth: isSelected ? 1.5 : 1)
                     .allowsHitTesting(false)
             }
         }
@@ -946,8 +945,19 @@ private struct TabBoardCard: View {
                 .fixedSize()
             }
 
-            if let shortcut, !isHovering {
+            if tab.needsAttention || (shortcut != nil && !isHovering) {
                 Spacer(minLength: 0)
+            }
+
+            if tab.needsAttention {
+                Circle()
+                    .fill(TabBoardPalette.unreadIndicator)
+                    .frame(width: 7, height: 7)
+                    .padding(.trailing, isHovering ? 15 : 0)
+                    .accessibilityHidden(true)
+            }
+
+            if let shortcut, !isHovering {
                 ViewThatFits(in: .horizontal) {
                     Text(shortcut)
                         .font(.system(size: 10))
