@@ -8,8 +8,10 @@ enum TabBoardPalette {
     static let otherTabsLane = adaptive(light: 0xE9EAEC, dark: 0x22262B)
     static let card = adaptive(light: 0xFFFFFF, dark: 0x252C36)
     static let hovered = adaptive(light: 0xF7FBFD, dark: 0x2B3541)
-    static let selected = adaptive(light: 0xEDF9F5, dark: 0x243731)
-    static let accent = adaptive(light: 0x1D7764, dark: 0x9AF2D3)
+    static let selected = adaptive(light: 0xE8EAEC, dark: 0x30343A)
+    static let pressed = adaptive(light: 0xEEEFF0, dark: 0x393C40)
+    static let unread = adaptive(light: 0xEAF3FF, dark: 0x23364B)
+    static let unreadBorder = adaptive(light: 0x477CB5, dark: 0x88AFE0)
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -26,6 +28,14 @@ enum TabBoardPalette {
 struct TabBoardView: View {
     @ObservedObject var model: TabBoardModel
     let isExpanded: Bool
+    var isSidebar = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isSidebarHovering = false
+    @State private var dragRegions: [TabBoardColumn.Kind: TabBoardDragRegion] = [:]
+    @State private var drag: TabBoardDrag?
+    @State private var pressedTabID: ObjectIdentifier?
+    @GestureState private var isTrackingDrag = false
+    @Namespace private var cardGeometry
 
     var body: some View {
         let availableColumns = model.availableColumns
@@ -37,6 +47,7 @@ struct TabBoardView: View {
             if let error = model.moveError {
                 HStack {
                     Label(error, systemImage: "exclamationmark.circle")
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Dismiss") { model.moveError = nil }
                 }
@@ -58,53 +69,198 @@ struct TabBoardView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                board(columns)
+                reorderableColumns(columns)
+            }
+        }
+        .tint(Color.primary)
+    }
+
+    private func reorderableColumns(_ columns: [TabBoardColumn]) -> some View {
+        GeometryReader { geometry in
+            let viewport = CGRect(origin: .zero, size: geometry.size)
+            Group {
+                if isSidebar {
+                    sidebar(columns)
+                } else {
+                    board(columns)
+                }
+            }
+            .coordinateSpace(name: TabBoardDragSpace.columns)
+            .onPreferenceChange(TabBoardDragRegionsKey.self) { dragRegions = $0 }
+            .background {
+                TabBoardMousePress { point in
+                    pressedTabID = point.flatMap { dragStarting(at: $0)?.tabID }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                pressedTabID = nil
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 6, coordinateSpace: .named(TabBoardDragSpace.columns))
+                    .updating($isTrackingDrag) { _, tracking, _ in tracking = true }
+                    .onChanged { updateDrag($0, in: columns, viewport: viewport) }
+                    .onEnded { finishDrag($0, in: columns, viewport: viewport) }
+            )
+            .onChange(of: isTrackingDrag) { tracking in
+                if !tracking, drag?.isCommitting == false {
+                    withAnimation(dragAnimation) { drag = nil }
+                }
             }
         }
     }
 
+    private var dragAnimation: Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.18)
+    }
+
+    private var heldTabID: ObjectIdentifier? {
+        guard let drag else { return pressedTabID }
+        return drag.isCommitting ? nil : drag.tabID
+    }
+
+    private func updateDrag(_ value: DragGesture.Value, in columns: [TabBoardColumn], viewport: CGRect) {
+        guard drag?.isCommitting != true else { return }
+        guard var next = drag ?? dragStarting(at: value.startLocation),
+              let tab = model.tabs.first(where: { $0.id == next.tabID }) else { return }
+
+        if let column = dragDestination(for: tab, at: value.location, from: next, in: columns, viewport: viewport),
+           let region = dragRegions[column.id] {
+            if next.preview?.column != column.id {
+                next.reference = region
+            }
+            let scrollDelta = (region.contentTop ?? 0) - (next.reference.contentTop ?? 0)
+            var frames = next.reference.cards
+            for (id, frame) in region.cards where frames[id] == nil {
+                frames[id] = frame.offsetBy(dx: 0, dy: -scrollDelta)
+            }
+            let isBelowColumn = region.bounds.map { value.location.y >= min($0.maxY, viewport.maxY) } ?? false
+            let y = isBelowColumn ? CGFloat.infinity : value.location.y - scrollDelta
+            next.preview = TabBoardDragPreview(
+                column: column.id, tab: tab, source: next.source, sourceHeight: next.sourceHeight,
+                placement: model.dropPlacement(for: tab, in: column, at: y, frames: frames))
+        } else {
+            next.preview = nil
+        }
+
+        if drag == nil || drag?.preview != next.preview {
+            withAnimation(dragAnimation) { drag = next }
+        }
+    }
+
+    private func dragDestination(for tab: TabInfo, at location: CGPoint, from drag: TabBoardDrag,
+                                 in columns: [TabBoardColumn], viewport: CGRect) -> TabBoardColumn? {
+        if viewport.contains(location),
+           let hit = columns.first(where: { dragRegions[$0.id]?.bounds?.contains(location) == true }),
+           model.canDrop(tab, on: hit.id) {
+            return hit
+        }
+
+        let previous = drag.preview?.column ?? drag.source
+        guard let bounds = dragRegions[previous]?.bounds,
+              (bounds.minX...bounds.maxX).contains(location.x),
+              (viewport.minX...viewport.maxX).contains(location.x),
+              location.y >= min(bounds.maxY, viewport.maxY),
+              let column = columns.first(where: { $0.id == previous }), model.canDrop(tab, on: column.id) else {
+            return nil
+        }
+        return column
+    }
+
+    private func dragStarting(at location: CGPoint) -> TabBoardDrag? {
+        guard let (column, region) = dragRegions.first(where: { $0.value.bounds?.contains(location) == true }),
+              let id = region.cards.first(where: { $0.value.contains(location) })?.key else { return nil }
+        return TabBoardDrag(tabID: id, source: column, sourceHeight: region.bounds?.height)
+    }
+
+    private func finishDrag(_ value: DragGesture.Value, in columns: [TabBoardColumn], viewport: CGRect) {
+        updateDrag(value, in: columns, viewport: viewport)
+        guard var drop = drag, !drop.isCommitting, let preview = drop.preview else {
+            if drag?.isCommitting == false {
+                withAnimation(dragAnimation) { drag = nil }
+            }
+            return
+        }
+        drop.isCommitting = true
+        drag = drop
+        Task { @MainActor in
+            await model.drop(drop.tabID, into: preview.column, placement: preview.placement)
+            if drag?.id == drop.id {
+                withAnimation(dragAnimation) { drag = nil }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func toolbar(columns: [TabBoardColumn]) -> some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.split.3x1")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(TabBoardPalette.accent)
-                    .frame(width: 27, height: 25)
-                    .background(TabBoardPalette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
-                    .accessibilityHidden(true)
-
-                Text("Tab Board")
-                    .font(.system(size: 14, weight: .semibold))
-                    .tracking(-0.2)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .accessibilityHidden(true)
-
-                TextField("Search tabs…", text: $model.query)
-                    .textFieldStyle(.plain)
-
-                if !model.query.isEmpty {
-                    Button {
-                        model.query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                    }
-                    .buttonStyle(.plain)
-                    .backport.pointerStyle(.link)
-                    .accessibilityLabel("Clear Search")
+        if isSidebar {
+            VStack(spacing: 7) {
+                HStack(spacing: 4) {
+                    toolbarTitle
+                    Spacer(minLength: 0)
+                    toolbarActions(columns: columns)
                 }
+                searchField
             }
-            .font(.system(size: 12))
-            .padding(.horizontal, 8)
-            .frame(height: 26)
-            .frame(maxWidth: 210)
-            .background(TabBoardPalette.lane, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        } else {
+            HStack(spacing: 8) {
+                toolbarTitle
+                Spacer(minLength: 4)
+                searchField.frame(maxWidth: 210)
+                toolbarActions(columns: columns)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+    }
 
+    private var toolbarTitle: some View {
+        HStack(spacing: isSidebar ? 5 : 8) {
+            Image(systemName: isSidebar ? "sidebar.left" : "rectangle.split.3x1")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 27, height: 25)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                .accessibilityHidden(true)
+
+            ViewThatFits(in: .horizontal) {
+                Text(isSidebar ? "Sidebar Tabs" : "Tab Board")
+                if isSidebar { Text("Tabs") }
+            }
+            .font(.system(size: 14, weight: .semibold))
+            .tracking(-0.2)
+            .lineLimit(1)
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .accessibilityHidden(true)
+
+            TextField("Search tabs…", text: $model.query)
+                .textFieldStyle(.plain)
+
+            if !model.query.isEmpty {
+                Button {
+                    model.query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.plain)
+                .backport.pointerStyle(.link)
+                .accessibilityLabel("Clear Search")
+            }
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .background(TabBoardPalette.lane, in: RoundedRectangle(cornerRadius: 7))
+    }
+
+    private func toolbarActions(columns: [TabBoardColumn]) -> some View {
+        HStack(spacing: isSidebar ? 3 : 8) {
             if !columns.isEmpty {
                 columnsMenu(columns)
             }
@@ -119,8 +275,6 @@ struct TabBoardView: View {
 
             boardButton("New Tab", icon: "plus", action: model.newTab)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
     }
 
     private func columnsMenu(_ columns: [TabBoardColumn]) -> some View {
@@ -141,8 +295,8 @@ struct TabBoardView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .backport.pointerStyle(.link)
-        .help("Columns")
-        .accessibilityLabel("Columns")
+        .help(isSidebar ? "Statuses" : "Columns")
+        .accessibilityLabel(isSidebar ? "Statuses" : "Columns")
     }
 
     private func boardButton(
@@ -152,7 +306,7 @@ struct TabBoardView: View {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .medium))
                 .frame(width: 24, height: 24)
-                .background(TabBoardPalette.accent.opacity(isSelected ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 5))
+                .background(Color.primary.opacity(isSelected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(.borderless)
         .backport.pointerStyle(.link)
@@ -179,7 +333,10 @@ struct TabBoardView: View {
                                 model: model,
                                 column: column,
                                 width: columnWidth,
-                                shortcuts: shortcuts)
+                                shortcuts: shortcuts,
+                                preview: drag?.preview,
+                                heldTabID: heldTabID,
+                                cardGeometry: cardGeometry)
                                 .id(column.id)
                         }
                     }
@@ -196,92 +353,194 @@ struct TabBoardView: View {
             }
         }
     }
+
+    private func sidebar(_ columns: [TabBoardColumn]) -> some View {
+        let shortcuts = model.shortcuts
+        let selectedColumn = columns.first { $0.tabs.contains { $0.id == model.selectedID } }?.id
+
+        return ScrollViewReader { scroll in
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(columns) { column in
+                        TabBoardColumnView(
+                            model: model, column: column, width: nil, shortcuts: shortcuts,
+                            preview: drag?.preview, heldTabID: heldTabID, cardGeometry: cardGeometry)
+                            .id(column.id)
+                    }
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, 4)
+                .padding(.bottom, 10)
+                .background(TabBoardScroller(showsThumb: isSidebarHovering))
+            }
+            .onHover { isSidebarHovering = $0 }
+            .onAppear { scrollToSidebarSelection(using: scroll, column: selectedColumn) }
+            .onChange(of: model.selectedID) { _ in scrollToSidebarSelection(using: scroll, column: selectedColumn) }
+            .onChange(of: selectedColumn) { column in scrollToSidebarSelection(using: scroll, column: column) }
+        }
+    }
+
+    private func scrollToSidebarSelection(using scroll: ScrollViewProxy, column: TabBoardColumn.Kind?) {
+        if let column, model.isSidebarColumnCollapsed(column) {
+            scroll.scrollTo(column)
+        } else if let selected = model.selectedID {
+            scroll.scrollTo(selected)
+        }
+    }
 }
 
 private struct TabBoardColumnView: View {
     @ObservedObject var model: TabBoardModel
     let column: TabBoardColumn
-    let width: CGFloat
+    let width: CGFloat?
     let shortcuts: [ObjectIdentifier: String]
+    let preview: TabBoardDragPreview?
+    let heldTabID: ObjectIdentifier?
+    let cardGeometry: Namespace.ID
 
-    @State private var isDropTarget = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
+
+    private var isCollapsed: Bool {
+        width == nil && model.isSidebarColumnCollapsed(column.id) && preview?.column != column.id
+    }
+
+    private var displayedTabs: [TabInfo] {
+        guard let preview else { return column.tabs }
+        var tabs = column.tabs.filter { $0.id != preview.tab.id }
+        if preview.column == column.id {
+            let placement = preview.placement
+            let index = placement.flatMap { position in
+                tabs.firstIndex(where: { $0.id == position.target }).map { position.after ? $0 + 1 : $0 }
+            } ?? tabs.endIndex
+            tabs.insert(preview.tab, at: index)
+        }
+        return tabs
+    }
+
+    private var minimumHeight: CGFloat? {
+        guard width == nil, let preview, preview.source == column.id, preview.column != column.id else { return nil }
+        return preview.sourceHeight
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                LinearStatusIcon(column: column)
-                    .accessibilityHidden(true)
-
-                Text(column.id.title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .help(column.id.title)
-
-                Spacer(minLength: 0)
-
-                if !column.tabs.isEmpty {
-                    Text(column.tabs.count, format: .number)
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityAddTraits(.isHeader)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-
-            ScrollViewReader { scroll in
-                ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 7) {
-                        ForEach(column.sections(groupedByProject: model.groupsByProject)) { section in
-                            if let title = section.title {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "folder")
-                                        .foregroundStyle(Color(linearHex: section.project?.color) ?? .secondary)
-                                    Text(title)
-                                        .lineLimit(1)
-                                }
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .accessibilityAddTraits(.isHeader)
-                                .padding(.horizontal, 4)
-                                .padding(.top, 3)
-                            }
-
-                            ForEach(section.tabs) { tab in
-                                TabBoardCard(model: model, tab: tab, shortcut: shortcuts[tab.id])
-                                    .onDrag { model.dragProvider(for: tab) }
-                                    .onDrop(of: [TabBoardModel.dragType], isTargeted: nil) { providers in
-                                        model.drop(providers, into: column.id, before: tab.id)
-                                    }
-                                    .id(tab.id)
-                            }
-                        }
+            if width == nil {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                        model.toggleSidebarColumn(column.id)
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 6)
-                    .background(TabBoardScroller(showsThumb: isHovering))
+                } label: {
+                    heading
                 }
-                .onAppear { scrollToSelection(using: scroll) }
-                .onChange(of: model.selectedID) { _ in scrollToSelection(using: scroll) }
+                .buttonStyle(.plain)
+                .backport.pointerStyle(.link)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityLabel(column.id.title)
+                .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+
+                if !isCollapsed { cards }
+            } else {
+                heading.accessibilityAddTraits(.isHeader)
+                ScrollViewReader { scroll in
+                    ScrollView(.vertical) {
+                        cards.background(TabBoardScroller(showsThumb: isHovering))
+                    }
+                    .onAppear { scrollToSelection(using: scroll) }
+                    .onChange(of: model.selectedID) { _ in scrollToSelection(using: scroll) }
+                }
             }
         }
         .frame(width: width)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(minHeight: minimumHeight, maxHeight: width == nil ? nil : .infinity, alignment: .top)
         .background(
             column.id == .otherTabs ? TabBoardPalette.otherTabsLane : TabBoardPalette.lane,
             in: RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            if isDropTarget && model.canDrop(on: column.id) {
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(TabBoardPalette.accent, lineWidth: 1.5)
-                    .allowsHitTesting(false)
+        .contentShape(Rectangle())
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: TabBoardDragRegionsKey.self, value: [
+                    column.id: TabBoardDragRegion(bounds: geometry.frame(in: .named(TabBoardDragSpace.columns)))
+                ])
             }
         }
-        .contentShape(Rectangle())
         .onHover { isHovering = $0 }
-        .onDrop(of: [TabBoardModel.dragType], isTargeted: $isDropTarget) { providers in
-            model.drop(providers, into: column.id, before: nil)
+    }
+
+    private var heading: some View {
+        HStack(spacing: 6) {
+            if width == nil {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 10)
+                    .accessibilityHidden(true)
+            }
+
+            LinearStatusIcon(column: column)
+                .accessibilityHidden(true)
+
+            Text(column.id.title)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .help(column.id.title)
+
+            Spacer(minLength: 0)
+
+            if !displayedTabs.isEmpty {
+                Text(displayedTabs.count, format: .number)
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .contentShape(Rectangle())
+    }
+
+    private var cards: some View {
+        LazyVStack(alignment: .leading, spacing: 7) {
+            ForEach(column.sections(groupedByProject: model.groupsByProject, displaying: displayedTabs)) { section in
+                if let title = section.title {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder")
+                            .foregroundStyle(Color(linearHex: section.project?.color) ?? .secondary)
+                        Text(title)
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 3)
+                }
+
+                ForEach(section.tabs) { tab in
+                    TabBoardCard(model: model, tab: tab, shortcut: shortcuts[tab.id], isHeld: heldTabID == tab.id)
+                        .backport.pointerStyle(.link)
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: TabBoardDragRegionsKey.self, value: [
+                                    column.id: TabBoardDragRegion(cards: [
+                                        tab.id: geometry.frame(in: .named(TabBoardDragSpace.columns))
+                                    ])
+                                ])
+                            }
+                        }
+                        .matchedGeometryEffect(id: tab.id, in: cardGeometry)
+                        .transition(.identity)
+                        .id(tab.id)
+                }
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.bottom, 6)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: TabBoardDragRegionsKey.self, value: [
+                    column.id: TabBoardDragRegion(contentTop: geometry.frame(in: .named(TabBoardDragSpace.columns)).minY)
+                ])
+            }
         }
     }
 
@@ -290,6 +549,101 @@ private struct TabBoardColumnView: View {
             scroll.scrollTo(selected)
         }
     }
+}
+
+private struct TabBoardMousePress: NSViewRepresentable {
+    let onPress: (CGPoint?) -> Void
+
+    func makeNSView(context: Context) -> Monitor { Monitor() }
+
+    func updateNSView(_ view: Monitor, context: Context) {
+        view.onPress = onPress
+    }
+
+    final class Monitor: NSView {
+        var onPress: (CGPoint?) -> Void = { _ in }
+        private var monitor: Any?
+        private var isPressed = false
+
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            releasePress()
+            guard window != nil else { return }
+
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+                self?.handle(event)
+                return event
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+
+        private func handle(_ event: NSEvent) {
+            releasePress()
+            guard event.type == .leftMouseDown, event.window === window, !event.modifierFlags.contains(.control) else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            guard bounds.contains(point) else { return }
+            isPressed = true
+            onPress(point)
+        }
+
+        private func releasePress() {
+            guard isPressed else { return }
+            isPressed = false
+            onPress(nil)
+        }
+    }
+}
+
+private enum TabBoardDragSpace {
+    case columns
+}
+
+private struct TabBoardDragRegion: Equatable {
+    var bounds: CGRect?
+    var contentTop: CGFloat?
+    var cards: [ObjectIdentifier: CGRect] = [:]
+}
+
+private struct TabBoardDragRegionsKey: PreferenceKey {
+    static let defaultValue: [TabBoardColumn.Kind: TabBoardDragRegion] = [:]
+
+    static func reduce(value: inout [TabBoardColumn.Kind: TabBoardDragRegion],
+                       nextValue: () -> [TabBoardColumn.Kind: TabBoardDragRegion]) {
+        for (id, next) in nextValue() {
+            var region = value[id] ?? TabBoardDragRegion()
+            region.bounds = next.bounds ?? region.bounds
+            region.contentTop = next.contentTop ?? region.contentTop
+            region.cards.merge(next.cards, uniquingKeysWith: { _, last in last })
+            value[id] = region
+        }
+    }
+}
+
+private struct TabBoardDrag {
+    let id = UUID()
+    let tabID: ObjectIdentifier
+    let source: TabBoardColumn.Kind
+    let sourceHeight: CGFloat?
+    var preview: TabBoardDragPreview?
+    var reference = TabBoardDragRegion()
+    var isCommitting = false
+}
+
+private struct TabBoardDragPreview: Equatable {
+    let column: TabBoardColumn.Kind
+    let tab: TabInfo
+    let source: TabBoardColumn.Kind
+    let sourceHeight: CGFloat?
+    let placement: TabDropPlacement?
 }
 
 private struct LinearStatusIcon: View {
@@ -361,6 +715,7 @@ private struct TabBoardCard: View {
     @ObservedObject var model: TabBoardModel
     let tab: TabInfo
     let shortcut: String?
+    let isHeld: Bool
 
     @State private var isHovering = false
     @State private var isIssueIDHovering = false
@@ -369,8 +724,16 @@ private struct TabBoardCard: View {
     private var title: String { tab.issue?.title ?? tab.titleAfterIssueKey ?? tab.title }
 
     private var backgroundColor: Color {
+        if isHeld { return TabBoardPalette.pressed }
+        if tab.needsAttention { return TabBoardPalette.unread }
         if isSelected { return TabBoardPalette.selected }
         return isHovering ? TabBoardPalette.hovered : TabBoardPalette.card
+    }
+
+    private var borderColor: Color {
+        if isSelected { return Color.primary.opacity(0.38) }
+        if tab.needsAttention { return TabBoardPalette.unreadBorder }
+        return Color.primary.opacity(0.09)
     }
 
     var body: some View {
@@ -390,9 +753,6 @@ private struct TabBoardCard: View {
             .accessibilityLabel("Select tab: \(title)")
 
             details
-                .contentShape(Rectangle())
-                .onTapGesture { model.select(tab.id) }
-
             footer
         }
         .padding(.horizontal, 10)
@@ -400,11 +760,15 @@ private struct TabBoardCard: View {
         .contentShape(shape)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityValue(tab.needsAttention ? "Unread" : "")
         .help(tooltip)
         .background(backgroundColor, in: shape)
+        .onTapGesture { model.select(tab.id) }
         .overlay {
-            shape.strokeBorder(isSelected ? TabBoardPalette.accent.opacity(0.90) : Color.primary.opacity(0.09))
-                .allowsHitTesting(false)
+            if !isHeld {
+                shape.strokeBorder(borderColor, lineWidth: tab.needsAttention ? 1.5 : 1)
+                    .allowsHitTesting(false)
+            }
         }
         .overlay(alignment: .topTrailing) {
             if isHovering {
@@ -423,7 +787,13 @@ private struct TabBoardCard: View {
                 .padding(.trailing, 5)
             }
         }
-        .onHover { isHovering = $0 }
+        .onHover { hovering in
+            isHovering = hovering
+            if #unavailable(macOS 15) {
+                let cursor = hovering ? NSCursor.pointingHand : .arrow
+                cursor.set()
+            }
+        }
         .contextMenu {
             if tab.linearURL != nil {
                 Button("Open in Linear") { model.openIssue(tab) }
@@ -469,31 +839,40 @@ private struct TabBoardCard: View {
                 }
 
                 if !tab.localURLs.isEmpty || localRowDiff != nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if !tab.localURLs.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(tab.localURLs, id: \.self) { url in
-                                    let address = url.absoluteString.replacingOccurrences(of: "http://", with: "")
-                                    TabBoardFooterLink(
-                                        title: address, systemImage: "globe", destination: url,
-                                        accessibilityTitle: "Open \(address) in browser"
-                                    )
-                                    .help(url.absoluteString)
-                                }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            localLinks.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 0)
+                            if let localRowDiff {
+                                TabDiffLabel(diff: localRowDiff).fixedSize()
                             }
-                            .font(.system(size: 11))
                         }
 
-                        Spacer(minLength: 0)
-
-                        if let localRowDiff {
-                            TabDiffLabel(diff: localRowDiff)
-                                .fixedSize()
+                        VStack(alignment: .leading, spacing: 4) {
+                            localLinks
+                            if let localRowDiff {
+                                TabDiffLabel(diff: localRowDiff)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    private var localLinks: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(tab.localURLs, id: \.self) { url in
+                let address = url.absoluteString.replacingOccurrences(of: "http://", with: "")
+                TabBoardFooterLink(
+                    title: address, systemImage: "globe", destination: url,
+                    accessibilityTitle: "Open \(address) in browser"
+                )
+                .help(url.absoluteString)
+            }
+        }
+        .font(.system(size: 11))
     }
 
     private var details: some View {
@@ -529,7 +908,7 @@ private struct TabBoardCard: View {
     }
 
     private var header: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             TabAvatar(agent: tab.agent)
                 .accessibilityHidden(true)
 
@@ -537,7 +916,7 @@ private struct TabBoardCard: View {
                 Link(destination: url) {
                     Text(issueKey)
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(isIssueIDHovering ? TabBoardPalette.accent : Color.secondary)
+                        .foregroundStyle(isIssueIDHovering ? Color.primary : Color.secondary)
                         .underline(isIssueIDHovering)
                         .lineLimit(1)
                         .padding(.vertical, 3)
@@ -548,6 +927,7 @@ private struct TabBoardCard: View {
                 .onHover { isIssueIDHovering = $0 }
                 .help("Open \(issueKey) in Linear")
                 .accessibilityLabel("Open \(issueKey) in Linear")
+                .layoutPriority(1)
             } else if let caption = tab.agent?.name {
                 Text(caption)
                     .font(.system(size: 10, weight: .semibold))
@@ -555,22 +935,33 @@ private struct TabBoardCard: View {
                     .lineLimit(1)
             }
 
-            TabUnreadDot(isUnread: tab.needsAttention)
-
-            Spacer(minLength: 0)
+            if tab.isWorking, tab.agent != nil {
+                HStack(spacing: 3) {
+                    TabStatusSpinner()
+                    Text("Working")
+                }
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            }
 
             if let shortcut, !isHovering {
-                Text(shortcut)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    Text(shortcut)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .accessibilityHidden(true)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var titleText: some View {
         Text(title)
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 13, weight: tab.needsAttention ? .bold : .semibold))
             .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -631,17 +1022,10 @@ private struct TabBoardCard: View {
 
     @ViewBuilder
     private var agentMetadata: some View {
-        if let agent = tab.agent {
-            HStack(spacing: 5) {
-                if tab.isWorking {
-                    TabStatusSpinner()
-                    Text("Working")
-                } else {
-                    Text(tab.needsAttention ? "\(agent.name) · ready for you" : "\(agent.name) · idle")
-                }
-            }
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
+        if let agent = tab.agent, !tab.isWorking {
+            Text(tab.needsAttention ? "\(agent.name) · ready for you" : "\(agent.name) · idle")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -676,7 +1060,7 @@ private struct TabBoardFooterLink: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(isHovering ? TabBoardPalette.accent : Color.primary)
+        .foregroundStyle(Color.primary)
         .backport.pointerStyle(.link)
         .onHover { isHovering = $0 }
         .accessibilityLabel(accessibilityTitle)
@@ -699,18 +1083,22 @@ struct TabPullRequestLabel: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    pullStatus
+                    pullStatus.fixedSize()
+                    Spacer(minLength: 0)
+                    checks.fixedSize()
+                }
+                reviewDetails
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    pullLink
                     Spacer(minLength: 0)
                     checks.fixedSize()
                 }
 
-                if !pull.reviewers.isEmpty || diff != nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        reviewerLabel
-                        Spacer(minLength: 0)
-                        diffLabel
-                    }
-                }
+                Text(pull.reviewLabel).lineLimit(1)
+                reviewDetails
             }
         }
         .font(.system(size: 11))
@@ -720,14 +1108,28 @@ struct TabPullRequestLabel: View {
 
     private var pullStatus: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            TabBoardFooterLink(
-                title: pull.reference, systemImage: "point.topleft.down.to.point.bottomright.curvepath",
-                destination: pull.url, accessibilityTitle: "Open PR \(pull.reference) on GitHub"
-            )
-            .fixedSize()
-
+            pullLink
             Text(pull.reviewLabel)
                 .lineLimit(1)
+        }
+    }
+
+    private var pullLink: some View {
+        TabBoardFooterLink(
+            title: pull.reference, systemImage: "point.topleft.down.to.point.bottomright.curvepath",
+            destination: pull.url, accessibilityTitle: "Open PR \(pull.reference) on GitHub"
+        )
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var reviewDetails: some View {
+        if !pull.reviewers.isEmpty || diff != nil {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                reviewerLabel
+                Spacer(minLength: 0)
+                diffLabel
+            }
         }
     }
 
@@ -825,20 +1227,6 @@ struct TabDiffLabel: View {
     }
 }
 
-struct TabUnreadDot: View {
-    let isUnread: Bool
-
-    var body: some View {
-        Circle()
-            .fill(TabBoardPalette.accent)
-            .frame(width: 7, height: 7)
-            .opacity(isUnread ? 1 : 0)
-            .frame(width: 8, height: 18)
-            .animation(.easeOut(duration: 0.2), value: isUnread)
-            .accessibilityLabel(isUnread ? "Unread" : "")
-    }
-}
-
 struct TabAvatar: View {
     let agent: TabAgent?
 
@@ -884,19 +1272,6 @@ struct TabAvatar: View {
     }
 }
 
-struct TabWorkingDot: View {
-    @State private var isDim = false
-
-    var body: some View {
-        Circle()
-            .fill(claudeColor)
-            .frame(width: 6, height: 6)
-            .opacity(isDim ? 0.35 : 1)
-            .animation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true), value: isDim)
-            .onAppear { isDim = true }
-    }
-}
-
 struct TabBoardResizeHandle: View {
     let height: CGFloat
     let availableHeight: CGFloat
@@ -912,18 +1287,18 @@ struct TabBoardResizeHandle: View {
             .frame(height: 10, alignment: .top)
             .overlay {
                 Capsule()
-                    .fill(isHovering ? TabBoardPalette.accent : Color.primary.opacity(0.25))
+                    .fill(Color.primary.opacity(isHovering ? 0.65 : 0.25))
                     .frame(width: 32, height: 2)
                     .opacity(dragTranslation == nil ? 1 : 0)
             }
             .overlay(alignment: .top) {
                 if let dragTranslation {
                     Rectangle()
-                        .fill(TabBoardPalette.accent)
+                        .fill(Color.primary.opacity(0.45))
                         .frame(height: 1)
                         .overlay {
                             Capsule()
-                                .fill(TabBoardPalette.accent)
+                                .fill(Color.primary.opacity(0.75))
                                 .frame(width: 32, height: 2)
                         }
                         .offset(y: height - proposedHeight(for: dragTranslation))

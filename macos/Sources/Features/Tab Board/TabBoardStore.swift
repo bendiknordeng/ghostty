@@ -142,7 +142,7 @@ final class TabBoardStore: ObservableObject {
     private func update() {
         let now = Date()
         let sampleProcesses = lastProcessSample.map { now.timeIntervalSince($0) >= processInterval } ?? true
-        let showsLocalURLs = TabBoardModel.layout == .board && TabBoardModel.isVisible
+        let showsLocalURLs = TabBoardModel.isVisible
         if sampleProcesses { lastProcessSample = now }
 
         var next: [ObjectIdentifier: TabInfo] = [:]

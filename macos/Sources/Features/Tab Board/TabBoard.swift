@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import SwiftUI
-import UniformTypeIdentifiers
 
 extension Notification.Name {
     /// Posted when a shared tab board preference (layout or visibility) changes.
@@ -35,6 +34,7 @@ class TabBoardModel: ObservableObject {
     private static let projectGroupingKey = "TabBoardGroupByProject"
     private static let heightKey = "TabBoardHeight"
     private static let emptyColumnVisibilityKey = "TabBoardEmptyColumnVisibility"
+    private static let collapsedSidebarColumnsKey = "TabSidebarCollapsedStatuses"
     static let minimumHeight: CGFloat = 148
 
     static var isVisible: Bool {
@@ -76,6 +76,10 @@ class TabBoardModel: ObservableObject {
         UserDefaults.standard.dictionary(forKey: emptyColumnVisibilityKey) as? [String: Bool] ?? [:]
     }
 
+    private static var collapsedSidebarColumns: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: collapsedSidebarColumnsKey) ?? [])
+    }
+
     static var isExpanded = false {
         didSet {
             NotificationCenter.default.post(name: .tabBoardPreferencesDidChange, object: nil)
@@ -113,12 +117,10 @@ class TabBoardModel: ObservableObject {
     @Published private(set) var groupsByProject = TabBoardModel.groupsByProject
     @Published var moveError: String?
     @Published private var emptyColumnVisibility = TabBoardModel.emptyColumnVisibility
-
-    private var draggedTab: (id: ObjectIdentifier, token: UUID)?
-    static let dragType = UTType(exportedAs: "com.mitchellh.ghostty.tab-board-tab")
+    @Published private var collapsedSidebarColumns = TabBoardModel.collapsedSidebarColumns
 
     let frame = TabBoardFrame()
-    lazy var sidebar = TabSidebarModel(tabModel: self)
+    let sidebarFrame = TabSidebarFrame()
 
     /// The window this board belongs to.
     weak var window: NSWindow? {
@@ -143,11 +145,15 @@ class TabBoardModel: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.frame.sync()
+                self.sidebarFrame.sync()
                 if self.groupsByProject != Self.groupsByProject {
                     self.groupsByProject = Self.groupsByProject
                 }
                 if self.emptyColumnVisibility != Self.emptyColumnVisibility {
                     self.emptyColumnVisibility = Self.emptyColumnVisibility
+                }
+                if self.collapsedSidebarColumns != Self.collapsedSidebarColumns {
+                    self.collapsedSidebarColumns = Self.collapsedSidebarColumns
                 }
                 self.refresh()
             }
@@ -235,62 +241,66 @@ class TabBoardModel: ObservableObject {
         Self.groupsByProject.toggle()
     }
 
+    func isSidebarColumnCollapsed(_ column: TabBoardColumn.Kind) -> Bool {
+        collapsedSidebarColumns.contains(column.collapseKey)
+    }
+
+    func toggleSidebarColumn(_ column: TabBoardColumn.Kind) {
+        var collapsed = Self.collapsedSidebarColumns
+        let key = column.collapseKey
+        if collapsed.remove(key) == nil { collapsed.insert(key) }
+        collapsedSidebarColumns = collapsed
+        Self.setPreference(collapsed.sorted(), forKey: Self.collapsedSidebarColumnsKey)
+    }
+
     func toggleExpanded() {
         Self.isExpanded.toggle()
     }
 
-    func dragProvider(for tab: TabInfo) -> NSItemProvider {
-        let token = UUID()
-        draggedTab = (tab.id, token)
-        let provider = NSItemProvider()
-        provider.registerDataRepresentation(
-            forTypeIdentifier: Self.dragType.identifier, visibility: .ownProcess
-        ) { completion in
-            completion(Data(token.uuidString.utf8), nil)
-            return nil
-        }
-        return provider
-    }
-
-    func canDrop(on column: TabBoardColumn.Kind) -> Bool {
-        guard let draggedTab, let tab = tabs.first(where: { $0.id == draggedTab.id }) else { return false }
+    func canDrop(_ tab: TabInfo, on column: TabBoardColumn.Kind) -> Bool {
+        guard !tab.isMovingIssue else { return false }
         return TabBoardColumn.Kind(tab: tab) == column || tab.issue?.status(in: column) != nil
     }
 
-    func drop(_ providers: [NSItemProvider], into column: TabBoardColumn.Kind, before target: ObjectIdentifier?) -> Bool {
-        guard canDrop(on: column), let draggedTab, let provider = providers.first else { return false }
-
-        _ = provider.loadDataRepresentation(forTypeIdentifier: Self.dragType.identifier) { [weak self] data, _ in
-            guard let data, String(bytes: data, encoding: .utf8) == draggedTab.token.uuidString else { return }
-
-            Task { @MainActor [weak self] in
-                guard let self, self.draggedTab?.token == draggedTab.token else { return }
-                self.draggedTab = nil
-                await self.finishDrop(draggedTab.id, into: column, before: target)
-            }
+    func dropPlacement(for tab: TabInfo, in column: TabBoardColumn, at y: CGFloat,
+                       frames: [ObjectIdentifier: CGRect]) -> TabDropPlacement? {
+        let destinations = dropNeighbors(of: tab, in: column.tabs).compactMap { candidate in
+            frames[candidate.id].map { (candidate.id, $0) }
         }
-        return true
+        if let next = destinations.first(where: { y <= $0.1.maxY }) {
+            return TabDropPlacement(target: next.0, after: y >= next.1.midY)
+        }
+        return destinations.last.map { TabDropPlacement(target: $0.0, after: true) }
     }
 
-    private func finishDrop(_ id: ObjectIdentifier, into column: TabBoardColumn.Kind, before target: ObjectIdentifier?) async {
-        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+    private func dropNeighbors(of tab: TabInfo, in candidates: [TabInfo]) -> [TabInfo] {
+        candidates.filter { candidate in
+            guard candidate.id != tab.id else { return false }
+            return !groupsByProject || candidate.issue?.project?.id == tab.issue?.project?.id
+        }
+    }
 
-        if TabBoardColumn.Kind(tab: tab) == column {
-            if let target {
-                move(tab.id, to: target, after: false)
-            } else if let last = tabs.last(where: { TabBoardColumn.Kind(tab: $0) == column && $0.id != id }) {
-                move(tab.id, to: last.id, after: true)
+    func drop(_ id: ObjectIdentifier, into column: TabBoardColumn.Kind, placement: TabDropPlacement?) async {
+        guard let tab = tabs.first(where: { $0.id == id }), canDrop(tab, on: column) else { return }
+
+        let changesStatus = TabBoardColumn.Kind(tab: tab) != column
+        if changesStatus {
+            guard let issue = tab.issue, let status = issue.status(in: column),
+                  !LinearClient.shared.isMoving(issue.identifier) else { return }
+            moveError = nil
+            guard await LinearClient.shared.move(issue, to: status) else {
+                moveError = "Couldn’t move \(issue.identifier) to \(status.name) in Linear."
+                return
             }
-            return
         }
 
-        guard let issue = tab.issue, let status = issue.status(in: column),
-              !LinearClient.shared.isMoving(issue.identifier) else { return }
-        moveError = nil
-        let succeeded = await LinearClient.shared.move(issue, to: status)
-        if !succeeded {
-            moveError = "Couldn’t move \(issue.identifier) to \(status.name) in Linear."
+        let neighbors = dropNeighbors(of: tab, in: tabs.filter { TabBoardColumn.Kind(tab: $0) == column })
+        if let placement, neighbors.contains(where: { $0.id == placement.target }) {
+            move(id, to: placement.target, after: placement.after)
+        } else if changesStatus, let last = neighbors.last {
+            move(id, to: last.id, after: true)
         }
+        if changesStatus { Self.refreshAll() }
     }
 
     var shortcuts: [ObjectIdentifier: String] {
@@ -307,9 +317,13 @@ class TabBoardModel: ObservableObject {
 
     private var orderedTabs: [TabInfo] {
         guard Self.isVisible else { return tabs }
-        if Self.layout == .sidebar { return sidebar.navigationTabs }
-        return TabBoardColumn.grouping(tabs).flatMap { column in
-            column.sections(groupedByProject: groupsByProject).flatMap(\.tabs)
+        return tabsByStatus(in: availableColumns).flatMap { $0 }
+    }
+
+    private func tabsByStatus(in columns: [TabBoardColumn]) -> [[TabInfo]] {
+        columns.compactMap { column in
+            guard !column.tabs.isEmpty else { return nil }
+            return column.sections(groupedByProject: groupsByProject).flatMap(\.tabs)
         }
     }
 
@@ -319,16 +333,18 @@ class TabBoardModel: ObservableObject {
         groupWindows.first { ObjectIdentifier($0) == id }
     }
 
-    func select(_ id: ObjectIdentifier) {
+    func select(_ id: ObjectIdentifier, preservingBoard: Bool = false) {
         guard let target = window(for: id) else { return }
 
         // Move the highlight in every copy of the board before switching, so the
         // window that appears already shows itself as selected.
         for groupWindow in groupWindows {
-            (groupWindow.windowController as? TerminalController)?.tabBoard.selectedID = id
+            guard let board = (groupWindow.windowController as? TerminalController)?.tabBoard else { continue }
+            if preservingBoard && board.query != query { board.query = query }
+            board.selectedID = id
         }
 
-        if Self.isExpanded { Self.isExpanded = false }
+        if Self.isExpanded && !preservingBoard { Self.isExpanded = false }
         target.tabGroup?.selectedWindow = target
         target.makeKeyAndOrderFront(nil)
         if let controller = target.windowController as? TerminalController, let surface = controller.focusedSurface {
@@ -341,29 +357,52 @@ class TabBoardModel: ObservableObject {
         (target.windowController as? TerminalController)?.closeTab(nil)
     }
 
-    /// Moves a tab before or after another one in the native tab group, which is what
-    /// the board uses within each status column. Like Ghostty's move_tab, this removes
-    /// the window from the group and adds it back next to the target.
-    func move(_ id: ObjectIdentifier, to targetID: ObjectIdentifier, after: Bool) {
-        guard id != targetID,
-              let moving = window(for: id),
-              let target = window(for: targetID),
-              let tabGroup = moving.tabGroup else { return }
+    private func move(_ id: ObjectIdentifier, to targetID: ObjectIdentifier, after: Bool) {
+        guard id != targetID, let tabGroup = window?.tabGroup else { return }
+        let windows = tabGroup.windows
+        guard let source = windows.firstIndex(where: { ObjectIdentifier($0) == id }),
+              let target = windows.firstIndex(where: { ObjectIdentifier($0) == targetID }) else { return }
 
-        let selected = tabGroup.selectedWindow
+        var destination = target
+        if source < target { destination -= 1 }
+        if after { destination += 1 }
+        guard source != destination else { return }
+
+        let moving = windows[source]
 
         NSAnimationContext.beginGrouping()
         NSAnimationContext.current.duration = 0
-        tabGroup.removeWindow(moving)
-        _ = target.addTabbedWindowSafely(moving, ordered: after ? .above : .below)
-        if let selected {
-            target.tabGroup?.selectedWindow = selected
-            selected.makeKey()
+        if moving === tabGroup.selectedWindow {
+            if destination < source {
+                for passed in windows[destination..<source].reversed() {
+                    reposition(passed, in: tabGroup, nextTo: moving, ordered: .above)
+                }
+            } else {
+                for passed in windows[(source + 1)...destination] {
+                    reposition(passed, in: tabGroup, nextTo: moving, ordered: .below)
+                }
+            }
+        } else {
+            reposition(moving, in: tabGroup, nextTo: windows[target], ordered: after ? .above : .below)
         }
         NSAnimationContext.endGrouping()
 
         (moving.windowController as? TerminalController)?.relabelTabs()
         Self.setNeedsRefresh()
+    }
+
+    private func reposition(_ moving: NSWindow, in group: NSWindowTabGroup, nextTo target: NSWindow,
+                            ordered: NSWindow.OrderingMode) {
+        let windows = group.windows
+        guard let original = windows.firstIndex(of: moving) else { return }
+        group.removeWindow(moving)
+        if !target.addTabbedWindowSafely(moving, ordered: ordered) {
+            if original > 0 {
+                windows[original - 1].addTabbedWindowSafely(moving, ordered: .above)
+            } else if windows.count > 1 {
+                windows[1].addTabbedWindowSafely(moving, ordered: .below)
+            }
+        }
     }
 
     func newTab() {
@@ -389,6 +428,40 @@ class TabBoardModel: ObservableObject {
         let byID = Dictionary(uniqueKeysWithValues: windows.map { (ObjectIdentifier($0), $0) })
         let ordered = orderedTabs.compactMap { byID[$0.id] }
         return ordered + windows.filter { !ordered.contains($0) }
+    }
+
+    func navigate(_ direction: Int, betweenColumns: Bool) {
+        guard Self.isVisible else {
+            if !betweenColumns { selectAdjacent(direction, unreadOnly: false) }
+            return
+        }
+
+        let sidebarIsVisible = Self.layout == .sidebar && !Self.isExpanded
+        let visible = visibleColumns(in: availableColumns).filter { !sidebarIsVisible || !isSidebarColumnCollapsed($0.id) }
+        let groups = tabsByStatus(in: visible)
+        let isSidebarList = sidebarIsVisible && !betweenColumns
+        let columns = isSidebarList ? [groups.flatMap { $0 }] : groups
+        guard let first = columns.first?.first, let last = columns.last?.last else { return }
+        guard let column = columns.firstIndex(where: { $0.contains(where: { $0.id == selectedID }) }),
+              let row = columns[column].firstIndex(where: { $0.id == selectedID }) else {
+            select(direction > 0 ? first.id : last.id, preservingBoard: true)
+            return
+        }
+
+        if betweenColumns {
+            let nextColumn = column + direction
+            guard columns.indices.contains(nextColumn) else { return }
+            let nextRow = min(row, columns[nextColumn].count - 1)
+            select(columns[nextColumn][nextRow].id, preservingBoard: true)
+        } else {
+            let cards = columns[column]
+            var nextRow = row + direction
+            if isSidebarList {
+                nextRow = (nextRow + cards.count) % cards.count
+            }
+            guard cards.indices.contains(nextRow), nextRow != row else { return }
+            select(cards[nextRow].id, preservingBoard: true)
+        }
     }
 
     /// Selects the tab above (negative offset) or below the selected one, wrapping
@@ -451,6 +524,11 @@ final class TabBoardFrame: ObservableObject {
     }
 }
 
+struct TabDropPlacement: Equatable {
+    let target: ObjectIdentifier
+    let after: Bool
+}
+
 struct TabBoardColumn: Identifiable {
     enum Kind: Hashable {
         case status(type: String, name: String)
@@ -487,6 +565,14 @@ struct TabBoardColumn: Identifiable {
         var visibilityKey: String? {
             guard case .status(let type, let name) = self, type != "duplicate" else { return nil }
             return "\(type):\(name)"
+        }
+
+        var collapseKey: String {
+            switch self {
+            case .status(let type, let name): "status:\(type):\(name)"
+            case .unknownStatus: "unknownStatus"
+            case .otherTabs: "otherTabs"
+            }
         }
 
         var shownWhenEmptyByDefault: Bool {
@@ -535,7 +621,8 @@ struct TabBoardColumn: Identifiable {
         return Self(id: id, tabs: matchingTabs, status: status, progress: progress)
     }
 
-    func sections(groupedByProject: Bool) -> [Section] {
+    func sections(groupedByProject: Bool, displaying displayTabs: [TabInfo]? = nil) -> [Section] {
+        let tabs = displayTabs ?? self.tabs
         guard groupedByProject, id != .otherTabs else {
             return [Section(id: "", project: nil, title: nil, tabs: tabs)]
         }
@@ -586,14 +673,15 @@ struct TerminalTabsLayout<Content: View>: View {
     init(model: TabBoardModel, @ViewBuilder content: () -> Content) {
         self.model = model
         self.frame = model.frame
-        self.sidebarFrame = model.sidebar.frame
+        self.sidebarFrame = model.sidebarFrame
         self.content = content()
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            if frame.isVisible && frame.layout == .sidebar {
-                TabSidebarView(model: model.sidebar)
+            if frame.isVisible && frame.layout == .sidebar && !frame.isExpanded {
+                TabBoardView(model: model, isExpanded: false, isSidebar: true)
+                    .background(TabBoardPalette.canvas)
                     .acceptsClicksWhileWindowInactive()
                     .frame(width: sidebarFrame.width)
                     .overlay(alignment: .trailing) {
@@ -607,7 +695,7 @@ struct TerminalTabsLayout<Content: View>: View {
     }
 
     private var terminalAndBoard: some View {
-        let showsBoard = frame.isVisible && frame.layout == .board
+        let showsBoard = frame.isVisible && (frame.layout == .board || frame.isExpanded)
         let isExpanded = showsBoard && frame.isExpanded
         let windowHeight = availableHeight ?? frame.preferredHeight
         let height = min(frame.preferredHeight, windowHeight)
@@ -617,7 +705,7 @@ struct TerminalTabsLayout<Content: View>: View {
                 .accessibilityHidden(coversTerminal)
                 .allowsHitTesting(!coversTerminal)
 
-            if showsBoard {
+            if frame.isVisible && frame.layout == .board {
                 Color.clear.frame(height: height)
             }
         }
@@ -635,7 +723,6 @@ struct TerminalTabsLayout<Content: View>: View {
                 }
                 .frame(height: isExpanded ? windowHeight : height)
                 .background(TabBoardPalette.canvas)
-                .tint(TabBoardPalette.accent)
                 .acceptsClicksWhileWindowInactive()
             }
         }
@@ -668,6 +755,8 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
 
     private static let upArrowKeyCode: UInt16 = 126
     private static let downArrowKeyCode: UInt16 = 125
+    private static let leftArrowKeyCode: UInt16 = 123
+    private static let rightArrowKeyCode: UInt16 = 124
 
     static func install() {
         guard !installed,
@@ -686,6 +775,8 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
             group,
             navigationItem("Previous Tab", #selector(previousTab(_:)), arrow: NSUpArrowFunctionKey, shift: false),
             navigationItem("Next Tab", #selector(nextTab(_:)), arrow: NSDownArrowFunctionKey, shift: false),
+            navigationItem("Previous Status", #selector(previousStatus(_:)), arrow: NSLeftArrowFunctionKey, shift: false),
+            navigationItem("Next Status", #selector(nextStatus(_:)), arrow: NSRightArrowFunctionKey, shift: false),
             navigationItem("Previous Unread Tab", #selector(previousUnreadTab(_:)), arrow: NSUpArrowFunctionKey, shift: true),
             navigationItem("Next Unread Tab", #selector(nextUnreadTab(_:)), arrow: NSDownArrowFunctionKey, shift: true),
             testNotificationItem(),
@@ -717,22 +808,25 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
     private static func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let direction: Int
+            let betweenColumns: Bool
             switch event.keyCode {
-            case upArrowKeyCode: direction = -1
-            case downArrowKeyCode: direction = 1
-            default: return event
-            }
-
-            let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
-            let unreadOnly: Bool
-            switch flags {
-            case [.option]: unreadOnly = false
-            case [.option, .shift]: unreadOnly = true
+            case upArrowKeyCode: (direction, betweenColumns) = (-1, false)
+            case downArrowKeyCode: (direction, betweenColumns) = (1, false)
+            case leftArrowKeyCode: (direction, betweenColumns) = (-1, true)
+            case rightArrowKeyCode: (direction, betweenColumns) = (1, true)
             default: return event
             }
 
             guard let model = keyModel else { return event }
-            model.selectAdjacent(direction, unreadOnly: unreadOnly)
+            let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
+            switch flags {
+            case [.option] where !betweenColumns || TabBoardModel.isVisible:
+                model.navigate(direction, betweenColumns: betweenColumns)
+            case [.option, .shift] where !betweenColumns:
+                model.selectAdjacent(direction, unreadOnly: true)
+            default: return event
+            }
+
             return nil
         }
     }
@@ -762,11 +856,19 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
     }
 
     @objc private func previousTab(_ sender: Any?) {
-        Self.keyModel?.selectAdjacent(-1, unreadOnly: false)
+        Self.keyModel?.navigate(-1, betweenColumns: false)
     }
 
     @objc private func nextTab(_ sender: Any?) {
-        Self.keyModel?.selectAdjacent(1, unreadOnly: false)
+        Self.keyModel?.navigate(1, betweenColumns: false)
+    }
+
+    @objc private func previousStatus(_ sender: Any?) {
+        Self.keyModel?.navigate(-1, betweenColumns: true)
+    }
+
+    @objc private func nextStatus(_ sender: Any?) {
+        Self.keyModel?.navigate(1, betweenColumns: true)
     }
 
     @objc private func previousUnreadTab(_ sender: Any?) {
@@ -788,10 +890,7 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
     }
 
     @objc private func toggleGrouping(_ sender: Any?) {
-        switch TabBoardModel.layout {
-        case .board: TabBoardModel.groupsByProject.toggle()
-        case .sidebar: TabSidebarModel.isGrouped.toggle()
-        }
+        TabBoardModel.groupsByProject.toggle()
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -803,8 +902,9 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
             let layout = (menuItem.representedObject as? String).flatMap(TerminalTabLayout.init(rawValue:))
             menuItem.state = layout == TabBoardModel.layout ? .on : .off
         case #selector(toggleGrouping(_:)):
-            let grouped = TabBoardModel.layout == .board ? TabBoardModel.groupsByProject : TabSidebarModel.isGrouped
-            menuItem.state = grouped ? .on : .off
+            menuItem.state = TabBoardModel.groupsByProject ? .on : .off
+        case #selector(previousStatus(_:)), #selector(nextStatus(_:)):
+            return TabBoardModel.isVisible && Self.keyModel != nil
         default:
             break
         }
