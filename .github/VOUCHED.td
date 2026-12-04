@@ -24,12 +24,14 @@
 04cb
 0xdvc
 12ya
+3x-haust
 -4rh1t3ct0r7
 52dyd
 a-lang
 aalhendi
 aaron-ang
 abdurrahmanski
+abhinavgautam01
 abudvytis
 adrum
 agoodkind
@@ -52,6 +54,7 @@ andrejdaskalov
 anhthang
 anmitalidev
 anthonyzhoon
+aohanhongzhi
 aprilnea
 arc-source-coder
 aredmondd
@@ -112,6 +115,7 @@ dariogriffo
 database64128
 dave92082
 davey-hughes
+davidbrochart
 davidhodge
 -davidpmclaughlin Refusing to follow AI policy and exhibit good faith behavior
 davidsanchez222
@@ -165,9 +169,11 @@ gagbo
 ghdtjdwn
 ghokun
 gmile
+goetzc
 gordonbondon
 -gotar No HITL
 gotenksin
+gourneau
 gpanders
 guilhermetk
 -guysoft LLM communication (likely automated)
@@ -208,6 +214,7 @@ jin-eden
 -jischeng
 jmcgover
 jmr
+joariasl
 johnrichardrinehart
 johnslavik
 jordandm
@@ -248,6 +255,7 @@ liby
 linustalacko
 locriani
 lonsagisawa
+lordversa
 lotheac
 louisunlimited
 luisnquin
@@ -315,6 +323,7 @@ ocean6954
 ollieatkinson
 ollioddi
 olrtg
+orion0616
 oshdubh
 otomn
 paaloeye
@@ -361,6 +370,7 @@ rmengelbrecht
 rmunn
 robmorgan
 rockorager
+roggerfabri
 romen
 ronijacobson
 rpfaeffle
@@ -394,6 +404,7 @@ tasselx
 tbrundige
 tdgroot
 tdslot
+teddytennant
 thapakrish
 thirstycrow
 -thomas-trijindev No human in the loop
@@ -401,6 +412,7 @@ thomasfedb
 thoutbeckers
 ticclick
 tnagatomi
+tomups
 tonypapousek
 toppk
 tothedarktowercame
@@ -435,6 +447,7 @@ yinxiangshi
 zenangst
 zenyr
 zeshi09
+zingzy
 zlitus
 -zorzysty Meatproxying
 zubb

@@ -97,10 +97,10 @@
       url = "https://deps.files.ghostty.org/N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI.tar.gz";
       hash = "sha256-/jVT7+874LCeSF/pdNVTFoSOfRisSqxCJnt5/SGCXPQ=";
     };
-    "N-V-__8AAOWSBgAI24z_chjM-D7heVJRnRPLNzAs0XsSkR4f" = fetchzip {
+    "N-V-__8AAAeeBgBJQpKk-37V46L2GI-gVvrmyMVW47cdwNZ_" = fetchzip {
       name = "iterm2_themes";
-      url = "https://deps.files.ghostty.org/ghostty-themes-release-20261109-150625-5fad1bd.tgz";
-      hash = "sha256-z1mohsqZ33VtrQer1Ma6yQP3R9CoZHUoTGhZIaLW8sU=";
+      url = "https://deps.files.ghostty.org/ghostty-themes-release-20261123-150633-c7fd7a8.tgz";
+      hash = "sha256-vQr6vZtHPk0LbFJKZ9EUw4gP9W+sJcrbMwQdAJb3Wb0=";
     };
     "N-V-__8AAIC5lwAVPJJzxnCAahSvZTIlG-HhtOvnM1uh-66x" = fetchurl {
       url = "https://deps.files.ghostty.org/JetBrainsMono-2.304.tar.gz";
