@@ -216,12 +216,12 @@ class TabBoardModel: ObservableObject {
         TabBoardColumn.grouping(tabs, workflow: tabs.flatMap { $0.issue?.workflow ?? [] })
     }
 
-    func visibleColumns(in columns: [TabBoardColumn]) -> [TabBoardColumn] {
+    func visibleColumns(in columns: [TabBoardColumn], includeEmpty: Bool) -> [TabBoardColumn] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !search.isEmpty {
             return columns.compactMap { $0.matching(search) }
         }
-        return columns.filter { !$0.tabs.isEmpty || showsEmptyColumn($0.id) }
+        return columns.filter { !$0.tabs.isEmpty || (includeEmpty && showsEmptyColumn($0.id)) }
     }
 
     func showsEmptyColumn(_ kind: TabBoardColumn.Kind) -> Bool {
@@ -437,7 +437,8 @@ class TabBoardModel: ObservableObject {
         }
 
         let sidebarIsVisible = Self.layout == .sidebar && !Self.isExpanded
-        let visible = visibleColumns(in: availableColumns).filter { !sidebarIsVisible || !isSidebarColumnCollapsed($0.id) }
+        let visible = visibleColumns(in: availableColumns, includeEmpty: !sidebarIsVisible)
+            .filter { !sidebarIsVisible || !isSidebarColumnCollapsed($0.id) }
         let groups = tabsByStatus(in: visible)
         let isSidebarList = sidebarIsVisible && !betweenColumns
         let columns = isSidebarList ? [groups.flatMap { $0 }] : groups

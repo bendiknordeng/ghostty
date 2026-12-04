@@ -39,8 +39,8 @@ struct TabBoardView: View {
 
     var body: some View {
         let availableColumns = model.availableColumns
-        let columns = model.visibleColumns(in: availableColumns)
-        let configurableColumns = availableColumns.filter { $0.id.visibilityKey != nil }
+        let columns = model.visibleColumns(in: availableColumns, includeEmpty: !isSidebar)
+        let configurableColumns = isSidebar ? [] : availableColumns.filter { $0.id.visibilityKey != nil }
         VStack(spacing: 0) {
             toolbar(columns: configurableColumns)
 
@@ -296,8 +296,8 @@ struct TabBoardView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .backport.pointerStyle(.link)
-        .help(isSidebar ? "Statuses" : "Columns")
-        .accessibilityLabel(isSidebar ? "Statuses" : "Columns")
+        .help("Columns")
+        .accessibilityLabel("Columns")
     }
 
     private func boardButton(
