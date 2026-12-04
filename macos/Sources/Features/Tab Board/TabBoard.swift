@@ -753,6 +753,7 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
     private static let shared = TabBoardMenu()
     private static var installed = false
     private static var keyMonitor: Any?
+    private static var preferencesObserver: AnyCancellable?
 
     private static let upArrowKeyCode: UInt16 = 126
     private static let downArrowKeyCode: UInt16 = 125
@@ -770,16 +771,22 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
         let group = NSMenuItem(title: "Group Tabs by Project", action: #selector(toggleGrouping(_:)), keyEquivalent: "")
         group.target = shared
 
+        let previousStatus = navigationItem("Previous Status", #selector(previousStatus(_:)),
+                                            arrow: NSLeftArrowFunctionKey, modifiers: statusNavigationModifiers)
+        let nextStatus = navigationItem("Next Status", #selector(nextStatus(_:)),
+                                        arrow: NSRightArrowFunctionKey, modifiers: statusNavigationModifiers)
         let items = [
             layoutMenuItem(),
             toggle,
             group,
-            navigationItem("Previous Tab", #selector(previousTab(_:)), arrow: NSUpArrowFunctionKey, shift: false),
-            navigationItem("Next Tab", #selector(nextTab(_:)), arrow: NSDownArrowFunctionKey, shift: false),
-            navigationItem("Previous Status", #selector(previousStatus(_:)), arrow: NSLeftArrowFunctionKey, shift: false),
-            navigationItem("Next Status", #selector(nextStatus(_:)), arrow: NSRightArrowFunctionKey, shift: false),
-            navigationItem("Previous Unread Tab", #selector(previousUnreadTab(_:)), arrow: NSUpArrowFunctionKey, shift: true),
-            navigationItem("Next Unread Tab", #selector(nextUnreadTab(_:)), arrow: NSDownArrowFunctionKey, shift: true),
+            navigationItem("Previous Tab", #selector(previousTab(_:)), arrow: NSUpArrowFunctionKey),
+            navigationItem("Next Tab", #selector(nextTab(_:)), arrow: NSDownArrowFunctionKey),
+            previousStatus,
+            nextStatus,
+            navigationItem("Previous Unread Tab", #selector(previousUnreadTab(_:)),
+                           arrow: NSUpArrowFunctionKey, modifiers: [.option, .shift]),
+            navigationItem("Next Unread Tab", #selector(nextUnreadTab(_:)),
+                           arrow: NSDownArrowFunctionKey, modifiers: [.option, .shift]),
             testNotificationItem(),
             NSMenuItem.separator(),
         ]
@@ -787,6 +794,11 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
             viewMenu.insertItem(item, at: index)
         }
 
+        preferencesObserver = NotificationCenter.default.publisher(for: .tabBoardPreferencesDidChange)
+            .sink { _ in
+                previousStatus.keyEquivalentModifierMask = statusNavigationModifiers
+                nextStatus.keyEquivalentModifierMask = statusNavigationModifiers
+            }
         installKeyMonitor()
     }
 
@@ -821,8 +833,10 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
             guard let model = keyModel else { return event }
             let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
             switch flags {
-            case [.option] where !betweenColumns || TabBoardModel.isVisible:
-                model.navigate(direction, betweenColumns: betweenColumns)
+            case [.option] where !betweenColumns:
+                model.navigate(direction, betweenColumns: false)
+            case statusNavigationModifiers where betweenColumns && TabBoardModel.isVisible:
+                model.navigate(direction, betweenColumns: true)
             case [.option, .shift] where !betweenColumns:
                 model.selectAdjacent(direction, unreadOnly: true)
             default: return event
@@ -836,9 +850,14 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
         (NSApp.keyWindow?.windowController as? TerminalController)?.tabBoard
     }
 
-    private static func navigationItem(_ title: String, _ action: Selector, arrow: Int, shift: Bool) -> NSMenuItem {
+    private static var statusNavigationModifiers: NSEvent.ModifierFlags {
+        TabBoardModel.layout == .sidebar ? [.command, .option, .shift] : .option
+    }
+
+    private static func navigationItem(_ title: String, _ action: Selector, arrow: Int,
+                                       modifiers: NSEvent.ModifierFlags = .option) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: String(Character(UnicodeScalar(arrow)!)))
-        item.keyEquivalentModifierMask = shift ? [.option, .shift] : [.option]
+        item.keyEquivalentModifierMask = modifiers
         item.target = shared
         return item
     }

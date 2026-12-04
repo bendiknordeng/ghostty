@@ -1108,7 +1108,7 @@ struct TabPullRequestLabel: View {
                     checks.fixedSize()
                 }
 
-                Text(pull.reviewLabel).lineLimit(1)
+                Text(pull.statusLabel).lineLimit(1)
                 reviewDetails
             }
         }
@@ -1120,7 +1120,7 @@ struct TabPullRequestLabel: View {
     private var pullStatus: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             pullLink
-            Text(pull.reviewLabel)
+            Text(pull.statusLabel)
                 .lineLimit(1)
         }
     }
@@ -1179,7 +1179,7 @@ struct TabPullRequestLabel: View {
     }
 
     private var tooltip: String {
-        var details = ["PR \(pull.reference) · \(pull.reviewLabel)"]
+        var details = ["PR \(pull.reference) · \(pull.statusLabel)"]
         if !pull.reviewers.isEmpty {
             details.append("Requested reviewers: \(pull.reviewers.joined(separator: ", "))")
         }

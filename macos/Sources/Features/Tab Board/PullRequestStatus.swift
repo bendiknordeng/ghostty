@@ -32,9 +32,15 @@ struct PullRequestStatus: Decodable, Equatable {
     let statusCheckRollup: [Check]
     let headRefName: String
     let mergeCommit: Commit?
+    var mergeQueueEntry: MergeQueueEntry?
 
     struct Commit: Decodable, Equatable {
         let oid: String
+    }
+
+    struct MergeQueueEntry: Decodable, Equatable {
+        let position: Int
+        let state: String
     }
 
     struct ReviewRequest: Decodable, Equatable {
@@ -47,10 +53,13 @@ struct PullRequestStatus: Decodable, Equatable {
 
     var reference: String { "#\(number)" }
 
-    var reviewLabel: String {
+    var statusLabel: String {
         if state == "MERGED" { return "Merged" }
         if state == "CLOSED" { return "Closed" }
         if isDraft { return "Draft" }
+        if let entry = mergeQueueEntry {
+            return entry.position > 0 ? "Merge queue · \(entry.position)" : "Merge queue"
+        }
 
         switch reviewDecision {
         case "APPROVED": return "Approved"
@@ -67,7 +76,9 @@ struct PullRequestStatus: Decodable, Equatable {
 
     var failedChecks: [Check] { statusCheckRollup.filter(\.failed) }
     var failedLint: Bool { failedChecks.contains { $0.title.localizedCaseInsensitiveContains("lint") } }
-    var checksPending: Bool { statusCheckRollup.contains(where: \.pending) }
+    var checksPending: Bool {
+        mergeQueueEntry?.state == "AWAITING_CHECKS" || statusCheckRollup.contains(where: \.pending)
+    }
 
     static func isGitHubURL(_ url: URL) -> Bool {
         guard url.scheme == "https", url.host == "github.com",
@@ -90,6 +101,18 @@ final class PullRequestClient {
     private struct Entry {
         let status: PullRequestStatus?
         let date: Date
+    }
+
+    private struct MergeQueueResponse: Decodable {
+        struct Resource: Decodable {
+            let mergeQueueEntry: PullRequestStatus.MergeQueueEntry?
+        }
+
+        struct Payload: Decodable {
+            let resource: Resource?
+        }
+
+        let data: Payload
     }
 
     private let queue: OperationQueue = {
@@ -124,8 +147,15 @@ final class PullRequestClient {
     }
 
     private nonisolated static func fetch(_ lookup: Lookup) -> PullRequestStatus? {
-        let fields = "number,url,state,isDraft,reviewDecision,reviewRequests,statusCheckRollup,headRefName,mergeCommit"
+        guard var status = findPullRequest(lookup) else { return nil }
+        if status.state == "OPEN", !status.isDraft, PullRequestStatus.isGitHubURL(status.url) {
+            status.mergeQueueEntry = mergeQueueEntry(for: status.url)
+        }
+        return status
+    }
 
+    private nonisolated static func findPullRequest(_ lookup: Lookup) -> PullRequestStatus? {
+        let fields = "number,url,state,isDraft,reviewDecision,reviewRequests,statusCheckRollup,headRefName,mergeCommit"
         if let root = lookup.root, let branch = lookup.branch,
            let result = run(["pr", "view", "--json", fields], at: root), result.headRefName == branch {
             return result
@@ -138,6 +168,19 @@ final class PullRequestClient {
             if lastKnown == nil || (lastKnown?.state == "CLOSED" && result.state == "MERGED") { lastKnown = result }
         }
         return lastKnown
+    }
+
+    private nonisolated static func mergeQueueEntry(for url: URL) -> PullRequestStatus.MergeQueueEntry? {
+        let query = """
+        query($url: URI!) {
+            resource(url: $url) {
+                ... on PullRequest { mergeQueueEntry { position state } }
+            }
+        }
+        """
+        let arguments = ["api", "graphql", "--hostname", "github.com", "-f", "query=\(query)", "-f", "url=\(url.absoluteString)"]
+        guard let data = TabBoardCommand.output("gh", arguments, timeout: 5) else { return nil }
+        return (try? JSONDecoder().decode(MergeQueueResponse.self, from: data))?.data.resource?.mergeQueueEntry
     }
 
     private nonisolated static func run(_ arguments: [String], at root: String?) -> PullRequestStatus? {
