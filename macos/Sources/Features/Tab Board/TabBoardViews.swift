@@ -201,7 +201,8 @@ struct TabBoardView: View {
                 }
                 searchField
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 10)
+            .padding(.trailing, TabSidebarResizeHandle.hitWidth)
             .padding(.vertical, 8)
         } else {
             HStack(spacing: 8) {
@@ -369,7 +370,7 @@ struct TabBoardView: View {
                     }
                 }
                 .padding(.leading, 10)
-                .padding(.trailing, 4)
+                .padding(.trailing, TabSidebarResizeHandle.hitWidth - 6)
                 .padding(.bottom, 10)
                 .background(TabBoardScroller(showsThumb: isSidebarHovering))
             }
@@ -1284,7 +1285,7 @@ struct TabBoardResizeHandle: View {
         Rectangle()
             .fill(Color.primary.opacity(0.14))
             .frame(height: 1)
-            .frame(height: 10, alignment: .top)
+            .frame(height: 22, alignment: .top)
             .overlay {
                 Capsule()
                     .fill(Color.primary.opacity(isHovering ? 0.65 : 0.25))

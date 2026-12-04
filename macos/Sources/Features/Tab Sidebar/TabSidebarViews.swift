@@ -7,15 +7,25 @@ import SwiftUI
 struct TabSidebarResizeHandle: View {
     @ObservedObject var frame: TabSidebarFrame
     @State private var startWidth: CGFloat?
+    @State private var isHovering = false
 
-    static let hitWidth: CGFloat = 10
+    static let hitWidth: CGFloat = 20
 
     var body: some View {
         Color.clear
             .frame(width: Self.hitWidth)
             .frame(maxHeight: .infinity)
+            .overlay(alignment: .trailing) {
+                if isHovering || startWidth != nil {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.5))
+                        .frame(width: 2, height: 28)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
             .onHover { hovering in
+                isHovering = hovering
                 if hovering {
                     NSCursor.resizeLeftRight.set()
                 } else if startWidth == nil {
