@@ -139,7 +139,7 @@ final class LocalServers {
         let name = URL(fileURLWithPath: executable).lastPathComponent.lowercased()
         if name.hasPrefix("agent-browser-") { return true }
         switch name {
-        case "agent-browser", "codex", "chrome", "chrome-headless-shell", "chromium":
+        case "agent-browser", "agy", "codex", "chrome", "chrome-headless-shell", "chromium":
             return true
         default:
             return executable.contains(".app/Contents/")

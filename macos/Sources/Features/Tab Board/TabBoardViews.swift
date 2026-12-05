@@ -1,6 +1,7 @@
 import SwiftUI
 
 private let claudeColor = Color(red: 0.85, green: 0.47, blue: 0.34)
+private let antigravityColor = Color(red: 0.10, green: 0.11, blue: 0.14)
 
 enum TabBoardPalette {
     static let canvas = adaptive(light: 0xEFF2F5, dark: 0x15191F)
@@ -1258,6 +1259,12 @@ struct TabAvatar: View {
             logo("ClaudeLogo", size: 11)
         case .codex:
             logo("CodexLogo", size: 11)
+        case .antigravity:
+            Image("AntigravityLogo")
+                .resizable()
+                .renderingMode(.original)
+                .scaledToFit()
+                .frame(width: 12, height: 12)
         case nil:
             Image(systemName: "terminal")
                 .font(.system(size: 10, weight: .semibold))
@@ -1278,6 +1285,7 @@ struct TabAvatar: View {
         switch agent {
         case .claude: claudeColor
         case .codex: Color.black
+        case .antigravity: antigravityColor
         case nil: Color.primary.opacity(0.08)
         }
     }

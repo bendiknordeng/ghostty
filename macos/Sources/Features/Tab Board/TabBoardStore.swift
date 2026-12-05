@@ -7,11 +7,13 @@ import UserNotifications
 enum TabAgent: Equatable {
     case claude
     case codex
+    case antigravity
 
     var name: String {
         switch self {
         case .claude: "Claude"
         case .codex: "Codex"
+        case .antigravity: "Antigravity"
         }
     }
 }
@@ -404,6 +406,7 @@ final class TabBoardStore: ObservableObject {
             switch ProcessStats.commandName(pid)?.lowercased() {
             case "claude": return .claude
             case "codex": return .codex
+            case "agy": return .antigravity
             default: return nil
             }
         }
@@ -413,6 +416,10 @@ final class TabBoardStore: ObservableObject {
 
         if path.hasSuffix("/codex") || path.contains("/codex/") {
             return .codex
+        }
+
+        if path.hasSuffix("/agy") || path.contains("/antigravity-cli/") {
+            return .antigravity
         }
 
         return nil
