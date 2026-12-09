@@ -2,6 +2,7 @@ import SwiftUI
 
 private let claudeColor = Color(red: 0.85, green: 0.47, blue: 0.34)
 private let antigravityColor = Color(red: 0.10, green: 0.11, blue: 0.14)
+private let agentHubColor = Color(red: 0.05, green: 0.05, blue: 0.06)
 
 enum TabBoardPalette {
     static let canvas = adaptive(light: 0xEFF2F5, dark: 0x15191F)
@@ -808,6 +809,18 @@ private struct TabBoardCard: View {
             if let url = tab.deployment?.url {
                 Button("Open Web Release in Depot") { NSWorkspace.shared.open(url) }
             }
+            if let tmux = tab.tmux {
+                if let hubURL = tmux.hubURL {
+                    Button("Open Agent Hub") { NSWorkspace.shared.open(hubURL) }
+                }
+                Button("Detach tmux (\(tmux.sessionName))") {
+                    TmuxSessions.shared.detach(clientName: tmux.clientName)
+                }
+                Button("Copy tmux Session") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(tmux.sessionName, forType: .string)
+                }
+            }
             if let pwd = tab.pwd {
                 Button("Copy Path") {
                     NSPasteboard.general.clearContents()
@@ -910,7 +923,7 @@ private struct TabBoardCard: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            TabAvatar(agent: tab.agent)
+            TabAvatar(agent: tab.agent, isAgentHub: tab.isAgentHubMenu, isTmux: tab.tmux != nil)
                 .accessibilityHidden(true)
 
             if let issueKey = tab.issueKey, let url = tab.linearURL {
@@ -929,7 +942,7 @@ private struct TabBoardCard: View {
                 .help("Open \(issueKey) in Linear")
                 .accessibilityLabel("Open \(issueKey) in Linear")
                 .layoutPriority(1)
-            } else if let caption = tab.agent?.name {
+            } else if let caption = headerCaption {
                 Text(caption)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -999,8 +1012,21 @@ private struct TabBoardCard: View {
         return LinearClient.identifier(in: [value]) == key ? nil : value
     }
 
+    private var headerCaption: String? {
+        if let name = tab.agent?.name { return name }
+        if tab.isAgentHubMenu { return "Agent Hub" }
+        if tab.tmux != nil { return "tmux" }
+        return nil
+    }
+
     private var tooltip: String {
-        [title, tab.issue?.status.name, tab.issue?.project?.name, tab.agent?.name, tab.pwd, tab.branch]
+        let tmuxDescription: String?
+        if let tmux = tab.tmux {
+            tmuxDescription = tmux.isAgentHub ? "Agent Hub · tmux \(tmux.sessionName)" : "tmux \(tmux.sessionName)"
+        } else {
+            tmuxDescription = nil
+        }
+        return [title, tab.issue?.status.name, tab.issue?.project?.name, tab.agent?.name, tmuxDescription, tab.pwd, tab.branch]
             .compactMap { $0 }
             .joined(separator: "\n")
     }
@@ -1034,10 +1060,66 @@ private struct TabBoardCard: View {
 
     @ViewBuilder
     private var agentMetadata: some View {
-        if let agent = tab.agent, !tab.isWorking {
-            Text(tab.needsAttention ? "\(agent.name) · ready for you" : "\(agent.name) · idle")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+        let modelLabel = tab.modelLabel.flatMap { $0.isEmpty ? nil : $0 }
+
+        if tab.tmux != nil || modelLabel != nil {
+            HStack(alignment: .center, spacing: 6) {
+                if let tmux = tab.tmux {
+                    TabTmuxBadge(tmux: tmux)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                if let modelLabel {
+                    Text(modelLabel)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        if !tab.subagents.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(tab.subagents) { sub in
+                    HStack(alignment: .top, spacing: 5) {
+                        if let agent = sub.agent {
+                            TabAvatar(agent: agent, size: 12)
+                                .overlay(alignment: .bottomTrailing) {
+                                    if sub.isActive {
+                                        Circle().fill(Color.green).frame(width: 4, height: 4).offset(x: 1, y: 1)
+                                    }
+                                }
+                                .padding(.top, 1)
+                                .accessibilityHidden(true)
+                        } else {
+                            Circle()
+                                .fill(sub.isActive ? Color.green : Color.secondary.opacity(0.45))
+                                .frame(width: 5, height: 5)
+                                .padding(.top, 4)
+                                .accessibilityHidden(true)
+                        }
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(sub.title)
+                                .font(.system(size: 10.5, weight: sub.isActive ? .medium : .regular))
+                                .foregroundStyle(sub.isActive ? .primary : .secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+
+                            if let subModel = sub.modelLabel, !subModel.isEmpty {
+                                Text(subModel)
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.leading, 4)
+            .padding(.top, 2)
         }
     }
 }
@@ -1239,8 +1321,40 @@ struct TabDiffLabel: View {
     }
 }
 
+struct TabTmuxBadge: View {
+    let tmux: TabTmuxInfo
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if tmux.isAgentHub {
+                Image("AgentHubLogo")
+                    .resizable()
+                    .renderingMode(.template)
+                    .scaledToFit()
+                    .frame(width: 10, height: 10)
+            } else {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+
+            Text(tmux.sessionName)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(Color.primary.opacity(0.07), in: Capsule())
+        .help(tmux.isAgentHub ? "Agent Hub · tmux session \(tmux.sessionName)" : "tmux session \(tmux.sessionName)")
+    }
+}
+
 struct TabAvatar: View {
     let agent: TabAgent?
+    var isAgentHub = false
+    var isTmux = false
+    var size: CGFloat = 18
 
     var body: some View {
         ZStack {
@@ -1248,8 +1362,9 @@ struct TabAvatar: View {
                 .fill(fill)
 
             icon
+                .scaleEffect(size / 18)
         }
-        .frame(width: 18, height: 18)
+        .frame(width: size, height: size)
     }
 
     @ViewBuilder
@@ -1266,9 +1381,13 @@ struct TabAvatar: View {
                 .scaledToFit()
                 .frame(width: 12, height: 12)
         case nil:
-            Image(systemName: "terminal")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+            if isAgentHub {
+                logo("AgentHubLogo", size: 11)
+            } else {
+                Image(systemName: isTmux ? "rectangle.split.2x1" : "terminal")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -1286,7 +1405,7 @@ struct TabAvatar: View {
         case .claude: claudeColor
         case .codex: Color.black
         case .antigravity: antigravityColor
-        case nil: Color.primary.opacity(0.08)
+        case nil: isAgentHub ? agentHubColor : Color.primary.opacity(0.08)
         }
     }
 }

@@ -35,6 +35,10 @@ struct TabInfo: Equatable, Identifiable {
     var pullRequest: PullRequestStatus?
     var deployment: WebDeployment?
     var localURLs: [URL] = []
+    var tmux: TabTmuxInfo?
+    var isAgentHubMenu = false
+    var modelLabel: String?
+    var subagents: [TabSubagentInfo] = []
 
     /// The linked git worktree the tab works in, by folder name.
     var worktree: String?
@@ -71,7 +75,14 @@ struct TabInfo: Equatable, Identifiable {
     func matches(_ query: String) -> Bool {
         let query = query.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return true }
-        return [title, pwd, branch, worktree, repoName, issueKey, issue?.title, issue?.project?.name, issue?.status.name, agent?.name]
+        let tmuxTag = tmux != nil ? "tmux" : nil
+        let hubTag = (tmux?.isAgentHub == true || isAgentHubMenu) ? "agent hub" : nil
+        let subagentTerms = subagents.flatMap { [$0.title, $0.modelLabel] }
+        return ([
+            title, pwd, branch, worktree, repoName, issueKey,
+            issue?.title, issue?.project?.name, issue?.status.name, agent?.name,
+            tmux?.sessionName, tmuxTag, hubTag, modelLabel,
+        ] + subagentTerms)
             .compactMap { $0 }
             .contains { $0.localizedCaseInsensitiveContains(query) }
     }
@@ -102,6 +113,7 @@ final class TabBoardStore: ObservableObject {
     private var timer: Timer?
 
     private var activeWorktrees: [ObjectIdentifier: String] = [:]
+    private var directProcessIDs: [ObjectIdentifier: [pid_t]] = [:]
     private var processIDs: [ObjectIdentifier: Set<pid_t>] = [:]
     private var lastProcessSample: Date?
 
@@ -128,6 +140,7 @@ final class TabBoardStore: ObservableObject {
         WebDeploymentClient.shared.onUpdate = { [weak self] in self?.update() }
         GitDiffStats.shared.onUpdate = { [weak self] in self?.update() }
         LocalServers.shared.onUpdate = { [weak self] in self?.update() }
+        TmuxSessions.shared.onUpdate = { [weak self] in self?.update() }
 
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
@@ -149,16 +162,33 @@ final class TabBoardStore: ObservableObject {
 
         var next: [ObjectIdentifier: TabInfo] = [:]
         var localScopes: [LocalServers.Scope] = []
+        var allDirectPIDs: Set<pid_t> = []
+        var hasAgents = false
         for window in NSApp.windows {
             guard let controller = window.windowController as? TerminalController else { continue }
             let id = ObjectIdentifier(window)
-            if sampleProcesses {
-                let pids = Self.processes(in: controller)
-                processIDs[id] = Set(pids)
-                activeWorktrees[id] = Self.activeWorktree(pids: pids)
+            if sampleProcesses || directProcessIDs[id] == nil {
+                directProcessIDs[id] = Self.processes(in: controller)
+            }
+            let directPIDs = directProcessIDs[id] ?? []
+            let directSet = Set(directPIDs)
+            allDirectPIDs.formUnion(directSet)
+
+            let tmuxClient = TmuxSessions.shared.client(for: directSet)
+            let combinedPIDs = tmuxClient.map { directPIDs + $0.paneProcessIDs } ?? directPIDs
+            let combinedSet = Set(combinedPIDs)
+            if sampleProcesses || processIDs[id] != combinedSet {
+                processIDs[id] = combinedSet
+                activeWorktrees[id] = Self.activeWorktree(pids: combinedPIDs)
             }
 
-            var (tabInfo, localScope) = info(for: window, controller: controller, now: now)
+            var (tabInfo, localScope) = info(
+                for: window,
+                controller: controller,
+                directPIDs: directPIDs,
+                tmuxClient: tmuxClient,
+                now: now)
+            if tabInfo.agent != nil { hasAgents = true }
             if showsLocalURLs {
                 tabInfo.localURLs = LocalServers.shared.urls(in: localScope)
                 localScopes.append(localScope)
@@ -166,10 +196,12 @@ final class TabBoardStore: ObservableObject {
             next[id] = tabInfo
         }
 
+        TmuxSessions.shared.refresh(surfacePIDs: allDirectPIDs, hasAgents: hasAgents, now: now)
         LocalServers.shared.refresh(scopes: localScopes, now: now)
 
         agentStates = agentStates.filter { next[$0.key] != nil }
         activeWorktrees = activeWorktrees.filter { next[$0.key] != nil }
+        directProcessIDs = directProcessIDs.filter { next[$0.key] != nil }
         processIDs = processIDs.filter { next[$0.key] != nil }
         if next != tabs {
             tabs = next
@@ -237,36 +269,63 @@ final class TabBoardStore: ObservableObject {
         }
     }
 
-    private func info(for window: NSWindow, controller: TerminalController, now: Date) -> (TabInfo, LocalServers.Scope) {
+    private func info(
+        for window: NSWindow,
+        controller: TerminalController,
+        directPIDs: [pid_t],
+        tmuxClient: TmuxClientSnapshot?,
+        now: Date
+    ) -> (TabInfo, LocalServers.Scope) {
         let id = ObjectIdentifier(window)
         let surfaces = Array(controller.surfaceTree)
         let focused = controller.focusedSurface ?? surfaces.first
         let rawTitle = window.title
+        let isAgentHubMenu = tmuxClient == nil && TmuxSessions.isAgentHubMenu(pids: Set(directPIDs))
+
+        let agent = tmuxClient?.agent
+            ?? surfaces.lazy.compactMap(Self.agent(for:)).first
+            ?? Self.agent(fromTitle: rawTitle)
+        let directSession = (tmuxClient == nil)
+            ? agent.flatMap { TmuxSessions.shared.directSessionMetadata(agent: $0, pids: directPIDs) }
+            : nil
+
+        let effectiveRawTitle: String
+        if let tmuxTitle = tmuxClient?.resolvedTitle {
+            effectiveRawTitle = tmuxTitle
+        } else if isAgentHubMenu {
+            effectiveRawTitle = "Agent Hub"
+        } else if let directTitle = directSession?.title {
+            effectiveRawTitle = directTitle
+        } else {
+            effectiveRawTitle = rawTitle
+        }
 
         // Agents often work in a linked worktree while the shell stays in the main
         // checkout, so prefer the worktree their processes run in, then one named after
         // the tab's issue.
-        let reportedPwd = focused?.pwd
+        let reportedPwd = tmuxClient?.panePath ?? focused?.pwd
         let shellPwd = reportedPwd ?? focused?.initialWorkingDirectory
         let shellGit = shellPwd.flatMap(GitInfo.lookup)
         let workRoot: String?
         if shellGit?.isLinkedWorktree == true {
             workRoot = nil
         } else {
-            let shellIssueKey = LinearClient.identifier(in: [rawTitle, shellGit?.branch, shellPwd])
+            let shellIssueKey = LinearClient.identifier(in: [effectiveRawTitle, tmuxClient?.paneTitle, shellGit?.branch, shellPwd])
             workRoot = activeWorktrees[id] ?? Self.worktree(matching: shellIssueKey, in: shellGit)
         }
         let pwd = workRoot ?? shellPwd
         let git = workRoot.flatMap(GitInfo.lookup) ?? shellGit
 
-        let agent = surfaces.lazy.compactMap(Self.agent(for:)).first ?? Self.agent(fromTitle: rawTitle)
         let reportsProgress = surfaces.contains { surface in
             guard let report = surface.progressReport else { return false }
             return report.state != .remove
         }
+        let hasSpinner = Self.isSpinner(rawTitle.first)
+            || Self.isSpinner(tmuxClient?.paneTitle.first)
+        let sessionWorking = (tmuxClient?.isWorking == true) || (directSession?.isWorking == true)
 
         var state = agentStates[id] ?? AgentState(firstSeenAt: now)
-        if agent != nil && (reportsProgress || Self.isSpinner(rawTitle.first)) {
+        if agent != nil && (reportsProgress || hasSpinner || sessionWorking) {
             if state.workStartedAt == nil {
                 state.workStartedAt = now
             }
@@ -275,14 +334,14 @@ final class TabBoardStore: ObservableObject {
 
         let isWorking = state.lastWorkingAt.map { now.timeIntervalSince($0) < workingGrace } ?? false
         let isSeen = NSApp.isActive && window.isKeyWindow
-        let issueKey = LinearClient.identifier(in: [git?.branch, rawTitle, pwd])
+        let issueKey = LinearClient.identifier(in: [git?.branch, effectiveRawTitle, tmuxClient?.paneTitle, pwd])
         let issue = issueKey.flatMap { LinearClient.shared.issue($0) }
         let startupAge = now.timeIntervalSince(state.firstSeenAt)
         let wasPlaced = tabs[id].map { !$0.isAwaitingBoardColumn } ?? false
         let awaitingDirectory = issueKey == nil && reportedPwd == nil && startupAge < 1
         let awaitingLinear = issue == nil && issueKey.map { LinearClient.shared.isFetching($0) } == true && startupAge < 2
         let pullRequest = PullRequestClient.shared.status(links: issue?.pullRequests ?? [], git: git)
-        let title = Self.displayTitle(rawTitle, pwd: pwd)
+        let title = Self.displayTitle(effectiveRawTitle, pwd: pwd)
 
         var info = TabInfo(
             id: id,
@@ -299,6 +358,10 @@ final class TabBoardStore: ObservableObject {
             isMovingIssue: issue.map { LinearClient.shared.isMoving($0.identifier) } ?? false,
             pullRequest: pullRequest,
             deployment: pullRequest.flatMap { WebDeploymentClient.shared.deployment(for: $0) },
+            tmux: tmuxClient?.info,
+            isAgentHubMenu: isAgentHubMenu,
+            modelLabel: tmuxClient?.modelLabel ?? directSession?.modelLabel,
+            subagents: tmuxClient?.subagents ?? directSession?.subagents ?? [],
             worktree: git?.isLinkedWorktree == true ? git?.worktreeName : nil,
             diff: git.flatMap { GitDiffStats.shared.summary(for: $0.root) })
 
@@ -399,7 +462,7 @@ final class TabBoardStore: ObservableObject {
         return nil
     }
 
-    private static func agent(forPID pid: pid_t) -> TabAgent? {
+    nonisolated static func agent(forPID pid: pid_t) -> TabAgent? {
         // Claude Code installs versioned binaries such as ~/.local/share/claude/versions/2.1.0,
         // so the process name alone is just a version number.
         guard let path = ProcessStats.path(pid)?.lowercased() else {

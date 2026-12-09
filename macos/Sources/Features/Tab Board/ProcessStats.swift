@@ -67,6 +67,37 @@ enum ProcessStats {
         return String(cString: buffer)
     }
 
+    static func arguments(of pid: pid_t) -> [String] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0,
+              size > MemoryLayout<Int32>.size else { return [] }
+
+        var buffer = [UInt8](repeating: 0, count: min(size, 65536))
+        var actualSize = buffer.count
+        guard sysctl(&mib, u_int(mib.count), &buffer, &actualSize, nil, 0) == 0,
+              actualSize > MemoryLayout<Int32>.size else { return [] }
+
+        let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
+        guard argc > 0 else { return [] }
+
+        var index = MemoryLayout<Int32>.size
+        while index < actualSize && buffer[index] != 0 { index += 1 }
+        while index < actualSize && buffer[index] == 0 { index += 1 }
+
+        var args: [String] = []
+        args.reserveCapacity(Int(min(argc, 64)))
+        while index < actualSize && args.count < Int(argc) {
+            let start = index
+            while index < actualSize && buffer[index] != 0 { index += 1 }
+            if let value = String(bytes: buffer[start..<index], encoding: .utf8) {
+                args.append(value)
+            }
+            index += 1
+        }
+        return args
+    }
+
     /// Uses sysctl rather than `proc_pidinfo` because the latter is denied for processes
     /// owned by another user, such as the setuid `login` that Ghostty starts shells with.
     private static func parentPID(_ pid: pid_t) -> pid_t? {
