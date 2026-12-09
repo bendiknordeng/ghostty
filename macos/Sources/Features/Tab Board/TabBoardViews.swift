@@ -264,12 +264,18 @@ struct TabBoardView: View {
     }
 
     private func toolbarActions(columns: [TabBoardColumn]) -> some View {
-        HStack(spacing: isSidebar ? 3 : 8) {
+        HStack(spacing: isSidebar ? 2 : 8) {
             if !columns.isEmpty {
                 columnsMenu(columns)
             }
 
             boardButton("Group by Project", icon: "folder", isSelected: model.groupsByProject, action: model.toggleProjectGrouping)
+
+            if !isExpanded {
+                let collapseLabel = isSidebar ? "Collapse Sidebar Tabs (⌘B)" : "Collapse Tab Board (⌘B)"
+                let collapseIcon = isSidebar ? "chevron.left" : "chevron.down"
+                boardButton(collapseLabel, icon: collapseIcon, action: model.toggleCollapsed)
+            }
 
             if isExpanded {
                 boardButton("Return to Terminal", icon: "arrow.down.right.and.arrow.up.left", action: model.toggleExpanded)
@@ -309,7 +315,7 @@ struct TabBoardView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .medium))
-                .frame(width: 24, height: 24)
+                .frame(width: isSidebar ? 22 : 24, height: 24)
                 .background(Color.primary.opacity(isSelected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(.borderless)
@@ -1414,6 +1420,7 @@ struct TabBoardResizeHandle: View {
     let height: CGFloat
     let availableHeight: CGFloat
     let onCommit: (CGFloat) -> Void
+    let onCollapse: () -> Void
 
     @GestureState private var dragTranslation: CGFloat?
     @State private var isHovering = false
@@ -1431,6 +1438,7 @@ struct TabBoardResizeHandle: View {
             }
             .overlay(alignment: .top) {
                 if let dragTranslation {
+                    let targetHeight = previewHeight(for: dragTranslation)
                     Rectangle()
                         .fill(Color.primary.opacity(0.45))
                         .frame(height: 1)
@@ -1439,7 +1447,7 @@ struct TabBoardResizeHandle: View {
                                 .fill(Color.primary.opacity(0.75))
                                 .frame(width: 32, height: 2)
                         }
-                        .offset(y: height - proposedHeight(for: dragTranslation))
+                        .offset(y: height - targetHeight)
                         .allowsHitTesting(false)
                 }
             }
@@ -1449,16 +1457,39 @@ struct TabBoardResizeHandle: View {
                 updateCursor()
             }
             .onChange(of: dragTranslation != nil) { _ in updateCursor() }
+            .onTapGesture(count: 2) {
+                onCollapse()
+            }
+            .onDisappear {
+                if isHovering || dragTranslation != nil {
+                    NSCursor.arrow.set()
+                }
+            }
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .updating($dragTranslation) { value, translation, _ in
                         translation = value.translation.height
                     }
                     .onEnded { value in
+                        if shouldCollapse(for: value.translation.height) {
+                            onCollapse()
+                            return
+                        }
                         let finalHeight = proposedHeight(for: value.translation.height)
                         if finalHeight != height { onCommit(finalHeight) }
                     })
             .accessibilityHidden(true)
+    }
+
+    private func shouldCollapse(for translation: CGFloat) -> Bool {
+        (height - translation) < TabBoardModel.collapseHeightThreshold
+    }
+
+    private func previewHeight(for translation: CGFloat) -> CGFloat {
+        if shouldCollapse(for: translation) {
+            return min(TabBoardModel.collapsedHeight, availableHeight)
+        }
+        return proposedHeight(for: translation)
     }
 
     private func proposedHeight(for translation: CGFloat) -> CGFloat {
@@ -1472,5 +1503,174 @@ struct TabBoardResizeHandle: View {
         } else {
             NSCursor.arrow.set()
         }
+    }
+}
+
+struct CollapsedTabBoardView: View {
+    @ObservedObject var model: TabBoardModel
+    let onExpand: () -> Void
+    @State private var isHovering = false
+
+    private var unreadCount: Int {
+        model.tabs.filter(\.needsAttention).count
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.14))
+                .frame(height: 1)
+
+            HStack(spacing: 8) {
+                Button(action: onExpand) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "rectangle.split.3x1")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 20)
+                            .background(Color.primary.opacity(isHovering ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: 5))
+                            .accessibilityHidden(true)
+
+                        Text("Tab Board")
+                            .font(.system(size: 12, weight: .semibold))
+                            .tracking(-0.1)
+
+                        Text("\(model.tabs.count)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+
+                        if unreadCount > 0 {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(TabBoardPalette.unreadIndicator)
+                                    .frame(width: 6, height: 6)
+                                Text("\(unreadCount)")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(TabBoardPalette.unreadIndicator)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(TabBoardPalette.unread, in: Capsule())
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .backport.pointerStyle(.link)
+                .onHover { isHovering = $0 }
+                .help("Expand Tab Board (⌘B)")
+                .accessibilityLabel("Expand Tab Board")
+
+                collapsedActionButton("Expand Board", icon: "arrow.up.left.and.arrow.down.right", action: model.toggleExpanded)
+                collapsedActionButton("New Tab", icon: "plus", action: model.newTab)
+            }
+            .padding(.horizontal, 14)
+            .frame(maxHeight: .infinity)
+        }
+        .tint(Color.primary)
+    }
+
+    private func collapsedActionButton(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 24, height: 24)
+        }
+        .buttonStyle(.borderless)
+        .backport.pointerStyle(.link)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+struct CollapsedTabSidebarView: View {
+    @ObservedObject var model: TabBoardModel
+    let onExpand: () -> Void
+    @State private var isHovering = false
+
+    private var unreadCount: Int {
+        model.tabs.filter(\.needsAttention).count
+    }
+
+    private var countTooltip: String {
+        if unreadCount > 0 {
+            return "\(model.tabs.count) tabs · \(unreadCount) unread"
+        }
+        return "\(model.tabs.count) tabs"
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Button(action: onExpand) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 24)
+                    .background(Color.primary.opacity(isHovering ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .backport.pointerStyle(.link)
+            .onHover { isHovering = $0 }
+            .help("Expand Sidebar Tabs (⌘B)")
+            .accessibilityLabel("Expand Sidebar Tabs")
+
+            Button(action: onExpand) {
+                VStack(spacing: 4) {
+                    Text("\(model.tabs.count)")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+
+                    if unreadCount > 0 {
+                        Circle()
+                            .fill(TabBoardPalette.unreadIndicator)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.horizontal, 5)
+            }
+            .buttonStyle(.plain)
+            .backport.pointerStyle(.link)
+            .help(countTooltip)
+            .accessibilityLabel(countTooltip)
+
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onExpand)
+                .backport.pointerStyle(.link)
+
+            VStack(spacing: 6) {
+                collapsedActionButton("Expand Board", icon: "arrow.up.left.and.arrow.down.right", action: model.toggleExpanded)
+                collapsedActionButton("New Tab", icon: "plus", action: model.newTab)
+            }
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .tint(Color.primary)
+    }
+
+    private func collapsedActionButton(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 24, height: 24)
+        }
+        .buttonStyle(.borderless)
+        .backport.pointerStyle(.link)
+        .help(label)
+        .accessibilityLabel(label)
     }
 }

@@ -4,6 +4,8 @@ import SwiftUI
 final class TabSidebarFrame: ObservableObject {
     private static let widthKey = "TabSidebarWidth"
     private static let widthRange: ClosedRange<CGFloat> = 200...480
+    static let collapsedWidth: CGFloat = 36
+    static let collapseThreshold: CGFloat = 120
 
     static var width: CGFloat {
         get {

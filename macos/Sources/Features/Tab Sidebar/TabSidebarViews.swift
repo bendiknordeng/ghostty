@@ -6,8 +6,10 @@ import SwiftUI
 /// width is only persisted when the drag ends.
 struct TabSidebarResizeHandle: View {
     @ObservedObject var frame: TabSidebarFrame
+    let onCollapse: () -> Void
     @State private var startWidth: CGFloat?
     @State private var isHovering = false
+    @State private var willCollapse = false
 
     static let hitWidth: CGFloat = 20
 
@@ -18,7 +20,7 @@ struct TabSidebarResizeHandle: View {
             .overlay(alignment: .trailing) {
                 if isHovering || startWidth != nil {
                     Capsule()
-                        .fill(Color.primary.opacity(0.5))
+                        .fill(Color.primary.opacity(willCollapse ? 0.8 : 0.5))
                         .frame(width: 2, height: 28)
                         .allowsHitTesting(false)
                 }
@@ -32,6 +34,14 @@ struct TabSidebarResizeHandle: View {
                     NSCursor.arrow.set()
                 }
             }
+            .onTapGesture(count: 2) {
+                onCollapse()
+            }
+            .onDisappear {
+                if isHovering || startWidth != nil {
+                    NSCursor.arrow.set()
+                }
+            }
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
@@ -40,13 +50,23 @@ struct TabSidebarResizeHandle: View {
                             startWidth = start
                             frame.isResizing = true
                         }
-                        frame.setLiveWidth(start + value.translation.width)
+                        let rawWidth = start + value.translation.width
+                        willCollapse = rawWidth < TabSidebarFrame.collapseThreshold
+                        frame.setLiveWidth(rawWidth)
                         NSCursor.resizeLeftRight.set()
                     }
-                    .onEnded { _ in
+                    .onEnded { value in
+                        let start = startWidth ?? frame.width
+                        let shouldCollapse = (start + value.translation.width) < TabSidebarFrame.collapseThreshold
                         startWidth = nil
+                        willCollapse = false
                         frame.isResizing = false
-                        frame.commitWidth()
+                        if shouldCollapse {
+                            frame.sync()
+                            onCollapse()
+                        } else {
+                            frame.commitWidth()
+                        }
                     })
     }
 }

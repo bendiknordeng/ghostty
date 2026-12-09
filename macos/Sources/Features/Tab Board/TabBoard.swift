@@ -31,15 +31,23 @@ class TabBoardModel: ObservableObject {
 
     private static let layoutKey = "TerminalTabLayout"
     private static let visibleKey = "TabSidebarVisible"
+    private static let collapsedKey = "TabPanelCollapsed"
     private static let projectGroupingKey = "TabBoardGroupByProject"
     private static let heightKey = "TabBoardHeight"
     private static let emptyColumnVisibilityKey = "TabBoardEmptyColumnVisibility"
     private static let collapsedSidebarColumnsKey = "TabSidebarCollapsedStatuses"
     static let minimumHeight: CGFloat = 148
+    static let collapsedHeight: CGFloat = 32
+    static let collapseHeightThreshold: CGFloat = 80
 
     static var isVisible: Bool {
         get { UserDefaults.standard.object(forKey: visibleKey) as? Bool ?? true }
         set { setPreference(newValue, forKey: visibleKey) }
+    }
+
+    static var isCollapsed: Bool {
+        get { UserDefaults.standard.bool(forKey: collapsedKey) }
+        set { setPreference(newValue, forKey: collapsedKey) }
     }
 
     static var layout: TerminalTabLayout {
@@ -53,6 +61,7 @@ class TabBoardModel: ObservableObject {
             setPreference(layout.rawValue, forKey: layoutKey)
         }
         if !isVisible { isVisible = true }
+        if isCollapsed { isCollapsed = false }
     }
 
     static var hasCustomHeight: Bool {
@@ -254,7 +263,23 @@ class TabBoardModel: ObservableObject {
     }
 
     func toggleExpanded() {
+        if !Self.isExpanded && Self.isCollapsed {
+            Self.isCollapsed = false
+        }
         Self.isExpanded.toggle()
+    }
+
+    func toggleCollapsed() {
+        setCollapsed(!Self.isCollapsed)
+    }
+
+    func setCollapsed(_ collapsed: Bool) {
+        if collapsed && Self.isExpanded {
+            Self.isExpanded = false
+        }
+        if Self.isCollapsed != collapsed {
+            Self.isCollapsed = collapsed
+        }
     }
 
     func canDrop(_ tab: TabInfo, on column: TabBoardColumn.Kind) -> Bool {
@@ -431,7 +456,7 @@ class TabBoardModel: ObservableObject {
     }
 
     func navigate(_ direction: Int, betweenColumns: Bool) {
-        guard Self.isVisible else {
+        guard Self.isVisible && (!Self.isCollapsed || Self.isExpanded) else {
             if !betweenColumns { selectAdjacent(direction, unreadOnly: false) }
             return
         }
@@ -489,6 +514,7 @@ class TabBoardModel: ObservableObject {
 final class TabBoardFrame: ObservableObject {
     @Published private(set) var layout = TabBoardModel.layout
     @Published private(set) var isVisible = TabBoardModel.isVisible
+    @Published private(set) var isCollapsed = TabBoardModel.isCollapsed
     @Published private(set) var preferredHeight = TabBoardModel.height
     @Published private(set) var isExpanded = TabBoardModel.isExpanded
     private var isCompact = false
@@ -506,6 +532,9 @@ final class TabBoardFrame: ObservableObject {
         if isVisible != TabBoardModel.isVisible {
             isVisible = TabBoardModel.isVisible
         }
+        if isCollapsed != TabBoardModel.isCollapsed {
+            isCollapsed = TabBoardModel.isCollapsed
+        }
         syncHeight()
         if isExpanded != TabBoardModel.isExpanded {
             isExpanded = TabBoardModel.isExpanded
@@ -522,6 +551,15 @@ final class TabBoardFrame: ObservableObject {
     func commitHeight(_ height: CGFloat) {
         TabBoardModel.height = height
         syncHeight()
+    }
+
+    func setCollapsed(_ collapsed: Bool) {
+        if collapsed && TabBoardModel.isExpanded {
+            TabBoardModel.isExpanded = false
+        }
+        if TabBoardModel.isCollapsed != collapsed {
+            TabBoardModel.isCollapsed = collapsed
+        }
     }
 }
 
@@ -668,6 +706,7 @@ struct TerminalTabsLayout<Content: View>: View {
     let model: TabBoardModel
     @ObservedObject var frame: TabBoardFrame
     @ObservedObject var sidebarFrame: TabSidebarFrame
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var availableHeight: CGFloat?
     let content: Content
 
@@ -678,51 +717,94 @@ struct TerminalTabsLayout<Content: View>: View {
         self.content = content()
     }
 
+    private var panelAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 1.0)
+    }
+
     var body: some View {
+        let sidebarWidth = frame.isCollapsed ? TabSidebarFrame.collapsedWidth : sidebarFrame.width
         HStack(spacing: 0) {
             if frame.isVisible && frame.layout == .sidebar && !frame.isExpanded {
-                TabBoardView(model: model, isExpanded: false, isSidebar: true)
-                    .background(TabBoardPalette.canvas)
-                    .acceptsClicksWhileWindowInactive()
-                    .frame(width: sidebarFrame.width)
-                    .overlay(alignment: .trailing) {
-                        TabSidebarResizeHandle(frame: sidebarFrame)
+                ZStack(alignment: .topLeading) {
+                    TabBoardView(model: model, isExpanded: false, isSidebar: true)
+                        .frame(width: sidebarFrame.width, alignment: .leading)
+                        .opacity(frame.isCollapsed ? 0 : 1)
+                        .allowsHitTesting(!frame.isCollapsed)
+                        .accessibilityHidden(frame.isCollapsed)
+
+                    CollapsedTabSidebarView(model: model, onExpand: { frame.setCollapsed(false) })
+                        .frame(width: TabSidebarFrame.collapsedWidth)
+                        .opacity(frame.isCollapsed ? 1 : 0)
+                        .allowsHitTesting(frame.isCollapsed)
+                        .accessibilityHidden(!frame.isCollapsed)
+                }
+                .frame(width: sidebarWidth, alignment: .leading)
+                .clipped()
+                .background(TabBoardPalette.canvas)
+                .acceptsClicksWhileWindowInactive()
+                .overlay(alignment: .trailing) {
+                    if !frame.isCollapsed {
+                        TabSidebarResizeHandle(frame: sidebarFrame, onCollapse: { frame.setCollapsed(true) })
                     }
+                }
                 TabSidebarDivider(frame: sidebarFrame)
             }
 
             terminalAndBoard
         }
+        .animation(panelAnimation, value: frame.isCollapsed)
+        .animation(panelAnimation, value: frame.isExpanded)
     }
 
     private var terminalAndBoard: some View {
         let showsBoard = frame.isVisible && (frame.layout == .board || frame.isExpanded)
         let isExpanded = showsBoard && frame.isExpanded
+        let isBoardCollapsed = showsBoard && frame.isCollapsed && !isExpanded
         let windowHeight = availableHeight ?? frame.preferredHeight
-        let height = min(frame.preferredHeight, windowHeight)
-        let coversTerminal = isExpanded || (showsBoard && availableHeight != nil && height == windowHeight)
+        let openHeight = min(frame.preferredHeight, windowHeight)
+        let collapsedHeight = min(TabBoardModel.collapsedHeight, windowHeight)
+        let activeHeight = isBoardCollapsed ? collapsedHeight : openHeight
+        let overlayHeight = isExpanded ? windowHeight : activeHeight
+        let coversTerminal = isExpanded || (showsBoard && !isBoardCollapsed && availableHeight != nil && openHeight == windowHeight)
         return VStack(spacing: 0) {
             content
                 .accessibilityHidden(coversTerminal)
                 .allowsHitTesting(!coversTerminal)
 
             if frame.isVisible && frame.layout == .board {
-                Color.clear.frame(height: height)
+                Color.clear.frame(height: activeHeight)
             }
         }
         .frame(minHeight: 0, maxHeight: .infinity)
         .overlay(alignment: .bottom) {
             if showsBoard {
-                VStack(spacing: 0) {
-                    if isExpanded {
-                        Divider()
-                    } else {
-                        TabBoardResizeHandle(height: height, availableHeight: windowHeight, onCommit: frame.commitHeight)
-                            .zIndex(1)
+                ZStack(alignment: .top) {
+                    VStack(spacing: 0) {
+                        if isExpanded {
+                            Divider()
+                        } else {
+                            TabBoardResizeHandle(
+                                height: openHeight,
+                                availableHeight: windowHeight,
+                                onCommit: frame.commitHeight,
+                                onCollapse: { frame.setCollapsed(true) })
+                                .zIndex(1)
+                        }
+                        TabBoardView(model: model, isExpanded: isExpanded)
                     }
-                    TabBoardView(model: model, isExpanded: isExpanded)
+                    .frame(height: isExpanded ? windowHeight : openHeight, alignment: .top)
+                    .opacity(isBoardCollapsed ? 0 : 1)
+                    .allowsHitTesting(!isBoardCollapsed)
+                    .accessibilityHidden(isBoardCollapsed)
+
+                    CollapsedTabBoardView(model: model, onExpand: { frame.setCollapsed(false) })
+                        .frame(height: collapsedHeight)
+                        .opacity(isBoardCollapsed ? 1 : 0)
+                        .allowsHitTesting(isBoardCollapsed)
+                        .accessibilityHidden(!isBoardCollapsed)
                 }
-                .frame(height: isExpanded ? windowHeight : height)
+                .frame(height: overlayHeight, alignment: .top)
+                .clipped()
                 .background(TabBoardPalette.canvas)
                 .acceptsClicksWhileWindowInactive()
             }
@@ -765,6 +847,9 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
               let viewMenu = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "View" })?.submenu else { return }
         installed = true
 
+        let collapse = NSMenuItem(title: "Collapse Tab Board", action: #selector(toggleCollapsed(_:)), keyEquivalent: "b")
+        collapse.target = shared
+
         let toggle = NSMenuItem(title: "Hide Tab Board", action: #selector(toggleVisible(_:)), keyEquivalent: "")
         toggle.target = shared
 
@@ -777,6 +862,7 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
                                         arrow: NSRightArrowFunctionKey, modifiers: statusNavigationModifiers)
         let items = [
             layoutMenuItem(),
+            collapse,
             toggle,
             group,
             navigationItem("Previous Tab", #selector(previousTab(_:)), arrow: NSUpArrowFunctionKey),
@@ -835,7 +921,7 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
             switch flags {
             case [.option] where !betweenColumns:
                 model.navigate(direction, betweenColumns: false)
-            case statusNavigationModifiers where betweenColumns && TabBoardModel.isVisible:
+            case statusNavigationModifiers where betweenColumns && TabBoardModel.isVisible && (!TabBoardModel.isCollapsed || TabBoardModel.isExpanded):
                 model.navigate(direction, betweenColumns: true)
             case [.option, .shift] where !betweenColumns:
                 model.selectAdjacent(direction, unreadOnly: true)
@@ -899,6 +985,20 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
         Self.keyModel?.selectAdjacent(1, unreadOnly: true)
     }
 
+    @objc private func toggleCollapsed(_ sender: Any?) {
+        if !TabBoardModel.isVisible {
+            TabBoardModel.isVisible = true
+            TabBoardModel.isCollapsed = false
+            return
+        }
+        if TabBoardModel.isCollapsed {
+            TabBoardModel.isCollapsed = false
+        } else {
+            TabBoardModel.isExpanded = false
+            TabBoardModel.isCollapsed = true
+        }
+    }
+
     @objc private func toggleVisible(_ sender: Any?) {
         TabBoardModel.isVisible.toggle()
         if !TabBoardModel.isVisible { TabBoardModel.isExpanded = false }
@@ -915,6 +1015,10 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(toggleCollapsed(_:)):
+            let isCollapsedOrHidden = !TabBoardModel.isVisible || (TabBoardModel.isCollapsed && !TabBoardModel.isExpanded)
+            let action = isCollapsedOrHidden ? "Expand" : "Collapse"
+            menuItem.title = "\(action) \(TabBoardModel.layout.title)"
         case #selector(toggleVisible(_:)):
             let action = TabBoardModel.isVisible ? "Hide" : "Show"
             menuItem.title = "\(action) \(TabBoardModel.layout.title)"
@@ -924,7 +1028,7 @@ final class TabBoardMenu: NSObject, NSMenuItemValidation {
         case #selector(toggleGrouping(_:)):
             menuItem.state = TabBoardModel.groupsByProject ? .on : .off
         case #selector(previousStatus(_:)), #selector(nextStatus(_:)):
-            return TabBoardModel.isVisible && Self.keyModel != nil
+            return TabBoardModel.isVisible && (!TabBoardModel.isCollapsed || TabBoardModel.isExpanded) && Self.keyModel != nil
         default:
             break
         }
