@@ -112,6 +112,15 @@ final class TmuxSessions {
         let pid: pid_t?
         let sessionId: String?
         let name: String?
+        let status: String?
+
+        /// Claude Code keeps a static title glyph inside tmux, so its own session
+        /// status is the only reliable sign that a turn is running.
+        var isWorking: Bool { status == "busy" }
+
+        /// The turn ended, but a background command is still running and Claude continues
+        /// when it finishes.
+        var isInBackground: Bool { status == "shell" }
     }
 
     private struct AgyConversationEntry: Equatable {
@@ -152,6 +161,22 @@ final class TmuxSessions {
         return nil
     }
 
+    /// The Claude process in `pids` that waits for a background command, if any.
+    func claudeInBackground(pids: [pid_t]) -> pid_t? {
+        pids.first { claudeSessionsByPID[$0]?.isInBackground == true }
+    }
+
+    /// Whether a background command of this Claude process will finish by itself. A web
+    /// server started in the background never does, so it doesn't count as work.
+    static func hasPendingCommand(claudePID: pid_t, serverPIDs: Set<pid_t>) -> Bool {
+        let commands = ProcessStats.childPIDs(of: claudePID).filter { pid in
+            ProcessStats.arguments(of: pid).contains { $0.contains("/.claude/shell-snapshots/") }
+        }
+        // Without a recognizable command, trust the status Claude reports.
+        guard !commands.isEmpty else { return true }
+        return commands.contains { serverPIDs.isDisjoint(with: ProcessStats.descendants(of: [$0])) }
+    }
+
     func directSessionMetadata(agent: TabAgent, pids: [pid_t]) -> AgentSessionMetadata? {
         switch agent {
         case .claude:
@@ -161,8 +186,9 @@ final class TmuxSessions {
                 let name = entry.name.flatMap { $0.isEmpty ? nil : $0 } ?? hub?.title
                 let model = hub?.modelLabel.flatMap { $0.isEmpty ? nil : $0 }
                 let subs = hub?.subagentInfos ?? []
-                if name != nil || model != nil || !subs.isEmpty {
-                    return AgentSessionMetadata(title: name, isWorking: false, modelLabel: model, subagents: subs)
+                if name != nil || model != nil || !subs.isEmpty || entry.isWorking {
+                    return AgentSessionMetadata(
+                        title: name, isWorking: entry.isWorking, modelLabel: model, subagents: subs)
                 }
             }
             return nil
@@ -443,7 +469,7 @@ final class TmuxSessions {
             let hub = resolveHub(sessionID: sessionID)
             return (
                 cleanPaneTitle ?? claudeName ?? cleanHubTitle(hub) ?? metaTitle ?? context.sessionName,
-                false,
+                claudeEntry?.isWorking ?? false,
                 cleanModel(hub),
                 hub?.subagentInfos ?? []
             )

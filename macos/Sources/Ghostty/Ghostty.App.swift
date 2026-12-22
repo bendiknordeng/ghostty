@@ -1598,6 +1598,10 @@ extension Ghostty {
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
                 guard let title = String(cString: n.title, encoding: .utf8) else { return }
                 guard let body = String(cString: n.body, encoding: .utf8) else { return }
+                let suppressed = MainActor.assumeIsolated {
+                    TabBoardStore.shared.shouldSuppressNotification(from: surfaceView, body: body)
+                }
+                guard !suppressed else { return }
                 showDesktopNotification(surfaceView, title: title, body: body)
                 MainActor.assumeIsolated { TabBoardStore.shared.surfaceDidPostNotification(surfaceView) }
 

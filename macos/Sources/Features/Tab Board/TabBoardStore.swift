@@ -191,6 +191,8 @@ final class TabBoardStore: ObservableObject {
             if tabInfo.agent != nil { hasAgents = true }
             if showsLocalURLs {
                 tabInfo.localURLs = LocalServers.shared.urls(in: localScope)
+            }
+            if showsLocalURLs || TmuxSessions.shared.claudeInBackground(pids: combinedPIDs) != nil {
                 localScopes.append(localScope)
             }
             next[id] = tabInfo
@@ -243,6 +245,14 @@ final class TabBoardStore: ObservableObject {
         state.needsAttention = true
         agentStates[id] = state
         update()
+    }
+
+    /// Claude Code reminds you that it is "waiting for your input" a while after a turn
+    /// ends, even when it is only waiting for its own background command.
+    func shouldSuppressNotification(from surface: Ghostty.SurfaceView, body: String) -> Bool {
+        guard body.localizedCaseInsensitiveContains("waiting for your input"),
+              let window = surface.window else { return false }
+        return tabs[ObjectIdentifier(window)]?.isWorking == true
     }
 
     func setUnread(_ id: ObjectIdentifier, _ unread: Bool) {
@@ -322,7 +332,12 @@ final class TabBoardStore: ObservableObject {
         }
         let hasSpinner = Self.isSpinner(rawTitle.first)
             || Self.isSpinner(tmuxClient?.paneTitle.first)
+        let runsInBackground = agent == .claude
+            && TmuxSessions.shared.claudeInBackground(pids: tmuxClient?.paneProcessIDs ?? directPIDs).map {
+                TmuxSessions.hasPendingCommand(claudePID: $0, serverPIDs: LocalServers.shared.serverPIDs)
+            } == true
         let sessionWorking = (tmuxClient?.isWorking == true) || (directSession?.isWorking == true)
+            || runsInBackground
 
         var state = agentStates[id] ?? AgentState(firstSeenAt: now)
         if agent != nil && (reportsProgress || hasSpinner || sessionWorking) {

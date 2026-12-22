@@ -32,6 +32,11 @@ final class LocalServers {
     }
 
     private var services: [Service] = []
+
+    /// Every live process seen serving a web page. Kept across scans, so one failed scan
+    /// doesn't make a server look like an ordinary command.
+    private(set) var serverPIDs: Set<pid_t> = []
+
     private var cache: [Listener: CacheEntry] = [:]
     private var lastScan = Date.distantPast
     private var scanning = false
@@ -84,6 +89,8 @@ final class LocalServers {
                 return Service(pid: listener.pid, worktree: worktree, url: url)
             }.sorted { ($0.url.port ?? 0, $0.url.absoluteString) < ($1.url.port ?? 0, $1.url.absoluteString) }
 
+            serverPIDs = serverPIDs.filter { ProcessStats.path($0) != nil }
+                .union(services.map(\.pid))
             lastScan = Date()
             scanning = false
             onUpdate?()
