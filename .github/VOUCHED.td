@@ -61,6 +61,7 @@ aredmondd
 arneshbanerjee
 arvin7liu
 aryanhamedani
+aster-void
 athaapa
 atomk
 aurelleb
@@ -78,6 +79,7 @@ beryesa
 binaryfire
 bitigchi
 bkircher
+bkorumaz
 bleikurr
 bo2themax
 bousii
@@ -97,6 +99,7 @@ clemg
 clinta
 cmwetherell
 complexsplit
+conan-kudo
 craig-b
 crayxt
 craziestowl
@@ -190,6 +193,7 @@ helium777
 hlcfan
 howdeploy
 hqnna
+hu13
 huge
 hulet
 i999rri
@@ -200,11 +204,14 @@ illiakrauchanka
 inv1x
 j-c-m
 j0hnm4r5
+jackdalberg
+jackfreem
 jacobsandlund
 jake-stewart
 jakeriksen
 -jamesarch Bad AI etiquette
 jamylak
+janhejzl
 jarred-sumner
 jcollie
 jesusvazquez
@@ -261,9 +268,11 @@ louisunlimited
 luisnquin
 lynicis
 mac0ne
+mackness
 maddythewisp
 magnussp
 mahnokropotkinvich
+malix-labs
 mangkoran
 marijagjorgjieva
 markdorison
@@ -292,6 +301,7 @@ mlabbe
 mohshami
 molechowski
 montmejat
+moon-jam
 moonmao42
 moonward
 -morgengeluk Appears to be using AI inappropriately even after it was requested they abide by the AI policy (there is clear evidence of the person-in-the-loop not attempting to clean up AI generated text, and their AI disclosure itself reads like AI-generated text and shows no signs of remorse or intent to improve).
@@ -330,6 +340,7 @@ paaloeye
 pan93412
 pangoraw
 pauley-unsaturated
+pavolulicny
 pearkes
 pedronaugusto
 peilingjiang
@@ -362,6 +373,7 @@ reo101
 rewdy
 rgehan
 rhodes-b
+-ridloabelian slop comment machine gun
 rightaditya
 -riskirills66 Demonstrated indefensibly poor taste, judgement and AI steering capabilities
 rjwittams
@@ -390,11 +402,13 @@ shorsher
 shreeve
 silveirapf
 simonbcn
+sleepychaos
 slowdub
 slsrepo
 sm010422
 stepankandrushin
 steven-tk
+summuning
 sunshine-syz
 svector-anu
 svmhdvn
@@ -411,6 +425,7 @@ thirstycrow
 thomasfedb
 thoutbeckers
 ticclick
+tinix
 tnagatomi
 tomups
 tonypapousek
@@ -437,12 +452,14 @@ voidnv
 williamhcarter
 wyounas
 xandris
+xd009642
 yabbal
 yak3d
 yamshta
 ydah
 yeager
 yinxiangshi
+zariel
 -zaviro
 zenangst
 zenyr
